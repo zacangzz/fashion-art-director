@@ -58,6 +58,24 @@ describe('UI Primitives Unit Tests', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(handleClose).toHaveBeenCalledTimes(2);
     });
+
+    it('closes only the topmost modal on Escape when stacked', () => {
+      const closeOuter = vi.fn();
+      const closeInner = vi.fn();
+      render(
+        <>
+          <Modal isOpen={true} onClose={closeOuter} title="Outer Modal">
+            <p>Outer</p>
+          </Modal>
+          <Modal isOpen={true} onClose={closeInner} title="Inner Modal">
+            <p>Inner</p>
+          </Modal>
+        </>
+      );
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(closeInner).toHaveBeenCalledTimes(1);
+      expect(closeOuter).not.toHaveBeenCalled();
+    });
   });
 
   describe('Badge Primitive', () => {
@@ -117,14 +135,21 @@ describe('UI Primitives Unit Tests', () => {
       const textarea = screen.getByLabelText('Bio');
       expect(textarea.tagName).toBe('TEXTAREA');
     });
+
+    it('wires aria-invalid and error message via aria-describedby', () => {
+      render(<Input label="Email" error="Invalid email" />);
+      const input = screen.getByLabelText('Email');
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid email');
+    });
   });
 
   describe('Slider Primitive', () => {
-    it('renders label and handles value change', () => {
+    it('renders associated label and handles value change', () => {
       const handleChange = vi.fn();
       render(<Slider label="Temperature" value={0.7} min={0} max={2} step={0.1} onChange={handleChange} />);
-      expect(screen.getByText('Temperature')).toBeInTheDocument();
-      const slider = screen.getByRole('slider');
+      const slider = screen.getByLabelText('Temperature');
+      expect(slider).toHaveAttribute('type', 'range');
       fireEvent.change(slider, { target: { value: '1.2' } });
       expect(handleChange).toHaveBeenCalledWith(1.2);
     });

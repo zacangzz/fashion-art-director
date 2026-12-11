@@ -16,6 +16,7 @@ import {
   Coins,
 } from 'lucide-react';
 import Modal from './ui/Modal';
+import Button from './ui/Button';
 import { formatSpendSGD, formatTokens } from '../utils/formatters';
 import { resolveImageUrl } from '../services/apiClient';
 
@@ -142,6 +143,8 @@ export default function AssetPreviewModal({
     if (!isOpen || !currentItemId) return;
 
     const handleKeyDown = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {
         handlePrev();
       } else if (e.key === 'ArrowRight') {
@@ -535,29 +538,29 @@ export default function AssetPreviewModal({
 
                 {/* Upscale Resolution & Quality Status */}
                 <div className="inspector-spec-item">
-                  <div className="flex items-center justify-between">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                     <span className="spec-label">Upscale Status</span>
                     {!isUpscaled && onUpscaleItem && (
-                      <button
-                        type="button"
-                        className="btn-accent-sm flex items-center gap-1.5 text-xs py-1 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-600/30 transition disabled:opacity-50"
+                      <Button
+                        variant="accent"
+                        size="xs"
+                        icon={
+                          <Sparkles
+                            size={12}
+                            className={isUpscalingCurrent || currentItem.upscale_status === 'processing' ? 'animate-spin' : ''}
+                          />
+                        }
                         onClick={handleManualUpscale}
                         disabled={isUpscalingCurrent || currentItem.upscale_status === 'processing'}
                         title="Generate 4K studio AI enhancement"
                       >
-                        <Sparkles
-                          size={12}
-                          className={isUpscalingCurrent || currentItem.upscale_status === 'processing' ? 'animate-spin' : ''}
-                        />
-                        <span>
-                          {isUpscalingCurrent || currentItem.upscale_status === 'processing'
-                            ? 'Enhancing...'
-                            : 'Enhance to 4K Master'}
-                        </span>
-                      </button>
+                        {isUpscalingCurrent || currentItem.upscale_status === 'processing'
+                          ? 'Enhancing...'
+                          : 'Enhance to 4K Master'}
+                      </Button>
                     )}
                   </div>
-                  <div className="status-indicator-row mt-1.5">
+                  <div className="status-indicator-row" style={{ marginTop: '6px' }}>
                     {isUpscaled ? (
                       <span className="status-badge-success">
                         <Sparkles size={12} />
@@ -569,7 +572,7 @@ export default function AssetPreviewModal({
                         <span>Enhancing Details...</span>
                       </span>
                     ) : currentItem.upscale_status === 'failed' ? (
-                      <span className="status-badge-neutral text-rose-300">
+                      <span className="status-badge-neutral text-error">
                         <span>Upscale Failed (Click Enhance to retry)</span>
                       </span>
                     ) : (
@@ -579,7 +582,7 @@ export default function AssetPreviewModal({
                     )}
                   </div>
                   {upscaleError && (
-                    <div className="text-xs text-rose-400 mt-1 font-mono">
+                    <div className="text-error" style={{ fontSize: '0.75rem', marginTop: '4px', fontFamily: 'var(--font-mono)' }} role="alert">
                       {upscaleError}
                     </div>
                   )}
@@ -588,10 +591,10 @@ export default function AssetPreviewModal({
                 {/* API Cost & Token Metrics */}
                 {hasCost && (
                   <div className="inspector-spec-item highlight-emerald">
-                    <span className="spec-label text-emerald-400">
+                    <span className="spec-label text-success">
                       <Coins size={12} /> API Generation Cost
                     </span>
-                    <span className="spec-value text-emerald-300 font-mono">
+                    <span className="spec-value text-success" style={{ fontFamily: 'var(--font-mono)' }}>
                       {formatSpendSGD(currentItem.cost_sgd, currentItem.cost_usd)} ({formatTokens(tokenCount)} tokens)
                     </span>
                   </div>
@@ -615,7 +618,7 @@ export default function AssetPreviewModal({
 
                 {onDeleteItem && (
                   confirmDelete ? (
-                    <div className="flex items-center gap-2">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <button
                         type="button"
                         className="btn-danger-outline flex-1"

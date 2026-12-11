@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 /**
  * Reusable Range Slider primitive with live value display badge and step markers.
@@ -25,30 +25,41 @@ export default function Slider({
   hint,
   disabled = false,
   className = '',
+  id,
   ...props
 }) {
+  const generatedId = useId();
+  const inputId = id || generatedId;
+  const hintId = hint ? `${inputId}-hint` : undefined;
   const displayValue = formatValue ? formatValue(value) : value;
 
   return (
     <div className={`slider-wrapper ${disabled ? 'slider-disabled' : ''} ${className}`.trim()}>
       <div className="slider-header">
-        {label && <span className="slider-label">{label}</span>}
+        {label && (
+          <label htmlFor={inputId} className="slider-label">
+            {label}
+          </label>
+        )}
         <span className="slider-value-badge">{displayValue}</span>
       </div>
 
       <input
+        id={inputId}
         type="range"
         min={min}
         max={max}
         step={step}
         value={value}
         disabled={disabled}
+        aria-valuetext={displayValue !== undefined ? String(displayValue) : undefined}
+        aria-describedby={hintId}
         onChange={(e) => onChange?.(Number(e.target.value))}
         className="slider-input"
         {...props}
       />
 
-      {hint && <span className="slider-hint">{hint}</span>}
+      {hint && <span id={hintId} className="slider-hint">{hint}</span>}
     </div>
   );
 }

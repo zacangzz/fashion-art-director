@@ -276,8 +276,21 @@ export default function RunsTab({
               <div className="obs-media-grid">
                 {selectedRun.input_images?.map((url, idx) => (
                   <div key={`input_${idx}`} className="obs-media-card">
-                    <div className="obs-media-thumb-wrap" onClick={() => onPreviewImage(url)} style={{ cursor: 'pointer' }}>
-                      <img src={resolveImageUrl(url)} alt={`Reference Input ${idx + 1}`} className="obs-media-thumb" />
+                    <div
+                      className="obs-media-thumb-wrap"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Preview input reference ${idx + 1}`}
+                      onClick={() => onPreviewImage(url)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onPreviewImage(url);
+                        }
+                      }}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <img src={resolveImageUrl(url)} alt={`Reference Input ${idx + 1}`} className="obs-media-thumb" loading="lazy" />
                     </div>
                     <div className="obs-media-label">
                       <span>Input Ref #{idx + 1}</span>
@@ -288,8 +301,21 @@ export default function RunsTab({
 
                 {selectedRun.output_images?.map((url, idx) => (
                   <div key={`out_${idx}`} className="obs-media-card">
-                    <div className="obs-media-thumb-wrap" onClick={() => onPreviewImage(url)} style={{ cursor: 'pointer' }}>
-                      <img src={resolveImageUrl(url)} alt={`Generated Baseline ${idx + 1}`} className="obs-media-thumb" />
+                    <div
+                      className="obs-media-thumb-wrap"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Preview generated baseline ${idx + 1}`}
+                      onClick={() => onPreviewImage(url)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onPreviewImage(url);
+                        }
+                      }}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <img src={resolveImageUrl(url)} alt={`Generated Baseline ${idx + 1}`} className="obs-media-thumb" loading="lazy" />
                     </div>
                     <div className="obs-media-label">
                       <span>Baseline #{idx + 1}</span>

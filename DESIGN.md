@@ -28,8 +28,8 @@ Merging Scandinavian exhibition architecture, limited-edition art monographs, an
 
 ### Editorial Typography Scale
 - **`--text-primary`**: `#18181B` (Deep Graphite — Authoritative headlines, primary labels)
-- **`--text-secondary`**: `#71717A` (Editorial Neutral — Supportive body copy, subtitles)
-- **`--text-muted`**: `#9CA3AF` (Muted Stone — Inactive icons, placeholders, technical indices)
+- **`--text-secondary`**: `#52525B` (Editorial Dark Slate — Supportive body copy, subtitles; WCAG AA > 7:1)
+- **`--text-muted`**: `#71717A` (Slate — Inactive icons, placeholders, technical indices; WCAG AA > 4.5:1)
 - **`--text-inverse`**: `#FFFFFF` (Optic White — Text over solid graphite and sky blue buttons)
 
 ### Chromatic Accent Tokens (Luminous Sky Blue)

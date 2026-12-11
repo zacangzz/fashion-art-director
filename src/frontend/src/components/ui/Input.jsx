@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 /**
  * Reusable Input / Textarea primitive with focus rings, icons, and error handling.
@@ -31,10 +31,16 @@ export default function Input({
   onChange,
   ...props
 }) {
-  const inputId = id || (label ? `input-${label.toLowerCase().replace(/\s+/g, '-')}` : undefined);
+  const generatedId = useId();
+  const inputId = id || generatedId;
+  const errorId = error ? `${inputId}-error` : undefined;
+  const hintId = hint && !error ? `${inputId}-hint` : undefined;
+  const describedBy = errorId || hintId;
 
   return (
-    <div className={`input-wrapper input-${size} ${disabled ? 'input-disabled' : ''} ${error ? 'input-error' : ''} ${className}`.trim()}>
+    <div
+      className={`input-wrapper input-${size} ${disabled ? 'input-disabled' : ''} ${error ? 'input-error' : ''} ${iconRight ? 'input-has-right-icon' : ''} ${className}`.trim()}
+    >
       {label && (
         <label htmlFor={inputId} className="input-label">
           {label}
@@ -42,7 +48,7 @@ export default function Input({
       )}
 
       <div className="input-field-container">
-        {icon && <span className="input-left-icon">{icon}</span>}
+        {icon && <span className="input-left-icon" aria-hidden="true">{icon}</span>}
         {multiline ? (
           <textarea
             id={inputId}
@@ -50,6 +56,8 @@ export default function Input({
             rows={rows}
             value={value}
             onChange={onChange}
+            aria-invalid={Boolean(error) || undefined}
+            aria-describedby={describedBy}
             className="input-field input-textarea"
             {...props}
           />
@@ -60,15 +68,17 @@ export default function Input({
             disabled={disabled}
             value={value}
             onChange={onChange}
+            aria-invalid={Boolean(error) || undefined}
+            aria-describedby={describedBy}
             className="input-field"
             {...props}
           />
         )}
-        {iconRight && <span className="input-right-icon">{iconRight}</span>}
+        {iconRight && <span className="input-right-icon" aria-hidden="true">{iconRight}</span>}
       </div>
 
-      {error && <span className="input-error-text">{error}</span>}
-      {hint && !error && <span className="input-hint-text">{hint}</span>}
+      {error && <span id={errorId} className="input-error-text" role="alert">{error}</span>}
+      {hint && !error && <span id={hintId} className="input-hint-text">{hint}</span>}
     </div>
   );
 }

@@ -36,16 +36,17 @@ export default function Button({
     <button
       type={type}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       className={`btn-primitive ${variantClass} ${sizeClass} ${fullWidthClass} ${loadingClass} ${className}`.trim()}
       {...props}
     >
       {loading ? (
-        <Loader2 size={size === 'xs' ? 12 : size === 'sm' ? 14 : 16} className="animate-spin shrink-0" />
+        <Loader2 size={size === 'xs' ? 12 : size === 'sm' ? 14 : 16} className="animate-spin shrink-0" aria-hidden="true" />
       ) : (
-        icon && <span className="btn-icon-left shrink-0">{icon}</span>
+        icon && <span className="btn-icon-left shrink-0" aria-hidden="true">{icon}</span>
       )}
       {children && <span className="btn-label">{children}</span>}
-      {!loading && iconRight && <span className="btn-icon-right shrink-0">{iconRight}</span>}
+      {!loading && iconRight && <span className="btn-icon-right shrink-0" aria-hidden="true">{iconRight}</span>}
     </button>
   );
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 /**
@@ -27,7 +27,11 @@ export default function Select({
   onChange,
   ...props
 }) {
-  const selectId = id || (label ? `select-${label.toLowerCase().replace(/\s+/g, '-')}` : undefined);
+  const generatedId = useId();
+  const selectId = id || generatedId;
+  const errorId = error ? `${selectId}-error` : undefined;
+  const hintId = hint && !error ? `${selectId}-hint` : undefined;
+  const describedBy = errorId || hintId;
 
   return (
     <div className={`select-wrapper select-${size} ${disabled ? 'select-disabled' : ''} ${error ? 'select-error' : ''} ${className}`.trim()}>
@@ -38,12 +42,14 @@ export default function Select({
       )}
 
       <div className="select-input-container">
-        {icon && <span className="select-left-icon">{icon}</span>}
+        {icon && <span className="select-left-icon" aria-hidden="true">{icon}</span>}
         <select
           id={selectId}
           disabled={disabled}
           value={value}
           onChange={onChange}
+          aria-invalid={Boolean(error) || undefined}
+          aria-describedby={describedBy}
           className="select-input"
           {...props}
         >
@@ -58,11 +64,11 @@ export default function Select({
             );
           })}
         </select>
-        <ChevronDown size={14} className="select-chevron" />
+        <ChevronDown size={14} className="select-chevron" aria-hidden="true" />
       </div>
 
-      {error && <span className="select-error-text">{error}</span>}
-      {hint && !error && <span className="select-hint-text">{hint}</span>}
+      {error && <span id={errorId} className="select-error-text" role="alert">{error}</span>}
+      {hint && !error && <span id={hintId} className="select-hint-text">{hint}</span>}
     </div>
   );
 }

@@ -185,14 +185,14 @@ export default function AdminPortalModal({ isOpen, onClose }) {
 
           {/* Feedback alerts */}
           {error && (
-            <div className="auth-alert-error">
+            <div className="auth-alert-error" role="alert">
               <AlertCircle size={16} style={{ flexShrink: 0 }} />
               <span>{error}</span>
             </div>
           )}
 
           {actionSuccess && (
-            <div className="auth-alert-success">
+            <div className="auth-alert-success" role="status">
               <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
               <span>{actionSuccess}</span>
             </div>
@@ -212,12 +212,14 @@ export default function AdminPortalModal({ isOpen, onClose }) {
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 placeholder="designer@fashionstudio.com"
+                aria-label="Member email address"
                 className="admin-input-email"
               />
 
               <select
                 value={inviteRole}
                 onChange={(e) => setInviteRole(e.target.value)}
+                aria-label="Member role"
                 className="admin-select-role"
               >
                 <option value="user">Studio Member (User)</option>
@@ -244,6 +246,7 @@ export default function AdminPortalModal({ isOpen, onClose }) {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search member email or name..."
+                aria-label="Search members"
                 className="admin-input-email"
                 style={{ paddingLeft: '2.2rem', width: '100%' }}
               />
@@ -253,6 +256,7 @@ export default function AdminPortalModal({ isOpen, onClose }) {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter members by status"
                 className="admin-select-role"
               >
                 <option value="all">All Statuses ({users.length})</option>
@@ -268,6 +272,7 @@ export default function AdminPortalModal({ isOpen, onClose }) {
                 className="admin-action-btn"
                 style={{ background: 'var(--bg-inset, #f4f4f6)', borderColor: 'var(--border-static, #eeeef2)', color: 'var(--text-primary)' }}
                 title="Refresh user list"
+                aria-label="Refresh user list"
               >
                 <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
               </button>
@@ -418,6 +423,7 @@ export default function AdminPortalModal({ isOpen, onClose }) {
                                 disabled={isOwnAdminAccount}
                                 className="admin-action-btn admin-btn-delete"
                                 title="Delete / Revoke Member"
+                                aria-label={`Delete member ${u.email}`}
                               >
                                 <Trash2 size={12} />
                               </button>

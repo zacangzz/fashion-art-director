@@ -52,6 +52,7 @@ export default function StudioHeader({
             className={`step-nav-btn ${currentStep === step.id ? 'active' : ''}`}
             onClick={() => onSelectStep(step.id)}
             disabled={step.requiresImage && !hasActiveImage}
+            aria-current={currentStep === step.id ? 'step' : undefined}
           >
             <span className="step-num">{step.num}</span>
             <span>{step.label}</span>
@@ -63,7 +64,7 @@ export default function StudioHeader({
       <div className="header-actions">
         <div className="model-selectors-container">
           <div className="model-selector-chip" title="Vision Model for Analysis, Directing & Pin Grounding">
-            <Eye size={13} className="text-cyan-400 shrink-0" />
+            <Eye size={13} className="text-accent shrink-0" aria-hidden="true" />
             <select
               className="model-select-input"
               value={visionModel}
@@ -79,7 +80,7 @@ export default function StudioHeader({
           </div>
 
           <div className="model-selector-chip" title="Image Model for Baselines, Fine-Tuning, Refinement & Inpainting">
-            <Cpu size={13} className="text-amber-400 shrink-0" />
+            <Cpu size={13} className="text-warning shrink-0" aria-hidden="true" />
             <select
               className="model-select-input"
               value={imagenModel}
@@ -105,7 +106,7 @@ export default function StudioHeader({
               title="Studio Observability, Telemetry & Logs"
               aria-label="Observability & Logs"
             >
-              <Activity size={16} className="text-indigo-400" />
+              <Activity size={16} className="text-accent" aria-hidden="true" />
             </a>
           )}
 
@@ -116,7 +117,7 @@ export default function StudioHeader({
             title={`Lineage History (${historyCount})`}
             aria-label="Lineage History"
           >
-            <HistoryIcon size={16} className="text-slate-300" />
+            <HistoryIcon size={16} aria-hidden="true" />
           </button>
 
           {currentUser && (
@@ -144,7 +145,7 @@ export default function StudioHeader({
               >
                 <div className="user-profile-avatar">
                   {userProfile?.is_proxy ? (
-                    <VenetianMask size={13} style={{ color: '#f59e0b' }} />
+                    <VenetianMask size={13} className="text-warning" aria-hidden="true" />
                   ) : (
                     (currentUser.email || currentUser.displayName || 'U')[0]
                   )}
@@ -160,10 +161,9 @@ export default function StudioHeader({
               <button
                 type="button"
                 onClick={onSignOut}
-                className="nav-utility-btn"
+                className="nav-utility-btn text-error"
                 title="Sign Out"
                 aria-label="Sign Out"
-                style={{ color: '#f87171' }}
               >
                 <LogOut size={14} />
               </button>

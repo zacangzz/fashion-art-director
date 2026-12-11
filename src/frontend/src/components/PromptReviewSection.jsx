@@ -4,11 +4,9 @@ import {
   Terminal,
   Copy,
   Check,
-  RotateCcw,
   Plus,
   X,
   Layers,
-  FileText,
   Loader2,
   Ratio,
   ArrowRight,
@@ -18,7 +16,6 @@ import {
   ChevronUp,
   AlertTriangle,
   Search,
-  Info,
 } from 'lucide-react';
 import TagChip from './TagChip';
 import { CATEGORIES } from '../utils/defaultTags';
@@ -46,8 +43,6 @@ export default function PromptReviewSection({
   onUpdateTagState,
   masterPrompt = '',
   onMasterPromptChange,
-  narrative = '',
-  onNarrativeChange,
   aspectRatio = '1.8:1',
   temperature = 1.0,
   onTemperatureChange,
@@ -222,6 +217,8 @@ export default function PromptReviewSection({
             className="btn-toggle-expand"
             onClick={() => setIsSectionExpanded(!isSectionExpanded)}
             title={isSectionExpanded ? 'Collapse Section' : 'Expand Section'}
+            aria-label={isSectionExpanded ? 'Collapse prompt review section' : 'Expand prompt review section'}
+            aria-expanded={isSectionExpanded}
           >
             {isSectionExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </button>
@@ -386,6 +383,14 @@ export default function PromptReviewSection({
               rows={4}
               value={masterPrompt}
               onChange={(e) => onMasterPromptChange && onMasterPromptChange(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent?.isComposing) {
+                  if (masterPrompt.trim() && !isGeneratingBaselines && !isAnyResyncing && onGenerateBaselines) {
+                    e.preventDefault();
+                    onGenerateBaselines();
+                  }
+                }
+              }}
               placeholder="Evocative Master Generation Prompt synthesized from moodboard references..."
               disabled={isGeneratingBaselines || isAnyResyncing}
             />
@@ -519,6 +524,7 @@ export default function PromptReviewSection({
                             className="inline-add-tag-confirm"
                             onClick={() => handleAddTagSubmit(cat.key)}
                             title="Add Tag"
+                            aria-label={`Confirm add tag in ${cat.label}`}
                           >
                             <Check size={11} />
                           </button>
@@ -527,6 +533,7 @@ export default function PromptReviewSection({
                             className="inline-add-tag-cancel"
                             onClick={() => setActiveAddCategory(null)}
                             title="Cancel"
+                            aria-label={`Cancel add tag in ${cat.label}`}
                           >
                             <X size={11} />
                           </button>
@@ -577,6 +584,7 @@ export default function PromptReviewSection({
                   className="btn-prompt-action"
                   onClick={() => setIsPromptPreviewExpanded(!isPromptPreviewExpanded)}
                   title={isPromptPreviewExpanded ? 'Collapse' : 'Expand'}
+                  aria-expanded={isPromptPreviewExpanded}
                 >
                   {isPromptPreviewExpanded ? (
                     <>

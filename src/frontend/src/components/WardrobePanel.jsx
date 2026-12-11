@@ -356,11 +356,13 @@ export default function WardrobePanel({
                 <div
                   key={item.id}
                   className={`garment-card ${activePinCount > 0 ? 'is-assigned' : ''}`}
+                  role="button"
                   draggable={true}
                   onDragStart={(e) => handleDragStart(e, { ...item, display_image_url: displayImageUrl })}
                   onClick={() => handleQuickAdd({ ...item, display_image_url: displayImageUrl })}
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       handleQuickAdd({ ...item, display_image_url: displayImageUrl });
@@ -520,6 +522,12 @@ export default function WardrobePanel({
               onChange={(e) => setCustomInstruction(e.target.value)}
               disabled={isComposing}
               aria-label="Custom wardrobe styling directive"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isComposeDisabled) {
+                  e.preventDefault();
+                  onCompose?.(customInstruction);
+                }
+              }}
             />
           </div>
         )}

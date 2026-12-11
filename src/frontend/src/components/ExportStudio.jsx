@@ -71,8 +71,6 @@ export default function ExportStudio({
   const [isDownloadingUpscaled, setIsDownloadingUpscaled] = useState(false);
   const [compareMode, setCompareMode] = useState('split'); // 'split' | 'enhanced' | 'original'
   const [sliderPos, setSliderPos] = useState(50);
-  const [isDragging, setIsDragging] = useState(false);
-  const containerRef = useRef(null);
 
   const seed = generationResult?.seed ?? activeBaseline?.seed ?? '—';
   const prompt =
@@ -188,29 +186,11 @@ export default function ExportStudio({
     }
   };
 
-  // Slider drag handlers for split-comparison
-  const handleMouseDown = () => setIsDragging(true);
-  const handleMouseUp = () => setIsDragging(false);
-  const handleMouseMove = (e) => {
-    if (!isDragging || !containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
-    setSliderPos(Math.round((x / rect.width) * 100));
-  };
-  const handleTouchMove = (e) => {
-    if (!containerRef.current || !e.touches[0]) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(e.touches[0].clientX - rect.left, rect.width));
-    setSliderPos(Math.round((x / rect.width) * 100));
-  };
-
   return (
     <div
       className="export-studio-container"
       role="region"
       aria-label="Export Production Studio"
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
     >
       {/* Top Header */}
       <div className="export-studio-header">
@@ -269,6 +249,7 @@ export default function ExportStudio({
                     type="button"
                     className={`view-mode-btn ${compareMode === 'split' ? 'active' : ''}`}
                     onClick={() => setCompareMode('split')}
+                    aria-pressed={compareMode === 'split'}
                     title="Interactive Split Comparison"
                   >
                     <Sliders size={13} /> Split
@@ -277,6 +258,7 @@ export default function ExportStudio({
                     type="button"
                     className={`view-mode-btn ${compareMode === 'enhanced' ? 'active' : ''}`}
                     onClick={() => setCompareMode('enhanced')}
+                    aria-pressed={compareMode === 'enhanced'}
                     title="View Enhanced Master"
                   >
                     <Sparkles size={13} /> Enhanced
@@ -285,6 +267,7 @@ export default function ExportStudio({
                     type="button"
                     className={`view-mode-btn ${compareMode === 'original' ? 'active' : ''}`}
                     onClick={() => setCompareMode('original')}
+                    aria-pressed={compareMode === 'original'}
                     title="View Original Preview"
                   >
                     <Eye size={13} /> Original

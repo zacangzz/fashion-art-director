@@ -124,7 +124,7 @@ export default function EventsTab({
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>
                       {ev.duration_ms ? `${(ev.duration_ms / 1000).toFixed(2)}s` : '—'}
                     </td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: '#10b981' }}>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: '#047857' }}>
                       {(ev.cost_sgd || ev.cost_usd) ? formatSpendSGD(ev.cost_sgd, ev.cost_usd) : '—'}
                     </td>
                     <td>

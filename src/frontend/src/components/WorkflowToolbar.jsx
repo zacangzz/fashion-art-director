@@ -197,12 +197,12 @@ export default function WorkflowToolbar({
             className={`workflow-seed-badge ${seedMode === 'locked' ? 'seed-locked' : 'seed-random'}`}
             title={
               seedMode === 'locked'
-                ? `Seed #${activeSeed} is locked for deterministic reproducibility. Click to copy.`
-                : `Seed will randomize on each generation turn. Click to copy current seed #${activeSeed}.`
+                ? `Seed #${activeSeed} is locked for deterministic reproducibility.`
+                : `Seed will randomize on each generation turn (current: #${activeSeed}).`
             }
           >
             <div className="workflow-seed-mode-icon">
-              {seedMode === 'locked' ? <Lock size={12} className="text-warning" /> : <Dice5 size={12} className="text-purple" />}
+              {seedMode === 'locked' ? <Lock size={12} className="text-warning" aria-hidden="true" /> : <Dice5 size={12} className="text-accent" aria-hidden="true" />}
             </div>
             <span className="workflow-seed-label">Seed:</span>
             <span className="workflow-seed-value">#{activeSeed}</span>

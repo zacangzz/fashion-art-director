@@ -105,7 +105,7 @@ export default function DatabaseTab({
               ) : (
                 tableRecords.rows.map((row, idx) => (
                   <tr key={row.id || idx}>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: '#818cf8', fontWeight: 600 }}>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--accent-primary)', fontWeight: 600 }}>
                       {row.id || `doc_${idx}`}
                     </td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>

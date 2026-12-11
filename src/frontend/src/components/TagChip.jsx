@@ -78,6 +78,7 @@ export default function TagChip({ chip, onUpdate, onDelete, isConflicted = false
       <button
         type="button"
         aria-label={chip.locked ? 'Unlock tag' : 'Lock tag'}
+        aria-pressed={Boolean(chip.locked)}
         className={`tag-chip-btn lock-btn ${chip.locked ? 'locked' : ''}`}
         onClick={handleToggleLock}
         title={chip.locked ? 'Locked: preserved during re-analysis' : 'Click to lock tag'}
@@ -87,12 +88,12 @@ export default function TagChip({ chip, onUpdate, onDelete, isConflicted = false
 
       {/* Category Indicator Dot */}
       <span
+        aria-hidden="true"
         style={{
           width: '6px',
           height: '6px',
           borderRadius: '50%',
-          backgroundColor: isConflicted ? '#f59e0b' : accentColor,
-          boxShadow: `0 0 6px ${isConflicted ? '#f59e0b' : accentColor}`,
+          backgroundColor: isConflicted ? '#b45309' : accentColor,
           display: 'inline-block',
           flexShrink: 0,
         }}
@@ -108,13 +109,22 @@ export default function TagChip({ chip, onUpdate, onDelete, isConflicted = false
           onBlur={submitEdit}
           onKeyDown={handleEditKeyDown}
           autoFocus
+          aria-label="Edit tag label"
           onClick={(e) => e.stopPropagation()}
         />
       ) : (
         <span
           className="tag-chip-label"
+          role="button"
+          tabIndex={0}
           onClick={handleStartEdit}
-          title="Click to edit tag text"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleStartEdit(e);
+            }
+          }}
+          title="Click or press Enter to edit tag text"
         >
           {chip.label}
         </span>

@@ -243,6 +243,7 @@ export default function PropsPanel({
             type="button"
             className={`props-upload-mode-btn ${uploadMode === 'sheet' ? 'active' : ''}`}
             onClick={() => setUploadMode('sheet')}
+            aria-pressed={uploadMode === 'sheet'}
           >
             Multi-Prop Catalog Sheet
           </button>
@@ -250,6 +251,7 @@ export default function PropsPanel({
             type="button"
             className={`props-upload-mode-btn ${uploadMode === 'single' ? 'active' : ''}`}
             onClick={() => setUploadMode('single')}
+            aria-pressed={uploadMode === 'single'}
           >
             Single Isolated Prop
           </button>
@@ -257,13 +259,15 @@ export default function PropsPanel({
 
         {uploadMode === 'single' && (
           <div className="props-category-select-row">
-            <span className="props-category-select-label">
+            <label htmlFor="props-single-category-select" className="props-category-select-label">
               Category:
-            </span>
+            </label>
             <select
+              id="props-single-category-select"
               value={singleCategory}
               onChange={(e) => setSingleCategory(e.target.value)}
-              className="app-select props-category-dropdown"
+              className="model-select-input props-category-dropdown"
+              aria-label="Single prop category"
             >
               {PROP_CATEGORIES.filter((c) => c !== 'all').map((cat) => (
                 <option key={cat} value={cat}>
@@ -363,9 +367,9 @@ export default function PropsPanel({
       {/* Items Grid */}
       <div className="wardrobe-items-scroll wardrobe-items-container" tabIndex={0} role="region" aria-label="Prop Library Items">
         {isLoading ? (
-          <div className="wardrobe-loading-grid">
+          <div className="wardrobe-cards-grid">
             {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="garment-card-skeleton" />
+              <div key={n} className="garment-card" style={{ minHeight: '150px', opacity: 0.55 }} aria-hidden="true" />
             ))}
           </div>
         ) : filteredItems.length === 0 ? (
@@ -406,11 +410,11 @@ export default function PropsPanel({
             </div>
           </div>
         ) : (
-          <div className="wardrobe-items-grid">
+          <div className="wardrobe-cards-grid">
             {filteredItems.map((item) => {
               const catColor = PROP_CATEGORY_COLORS[item.category] || PROP_CATEGORY_COLORS.decor;
               const isUpscaled = item.is_upscaled || item.upscale_status === 'completed';
-              const isProcessing = item.upscale_status === 'processing';
+              const isProcessing = item.upscale_status === 'pending' || item.upscale_status === 'processing';
               const displayImage = item.upscaled_image_url || item.image_url;
 
               return (
@@ -423,6 +427,7 @@ export default function PropsPanel({
                   title="Drag onto scene image or click to place"
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       handleQuickAdd(item);
@@ -431,7 +436,7 @@ export default function PropsPanel({
                   role="button"
                   aria-label={`${item.label}, Category: ${item.category || 'decor'}${isUpscaled ? ', 4K Enhanced' : ''}`}
                 >
-                  <div className="garment-thumbnail-box">
+                  <div className="garment-thumb-wrap">
                     <img
                       src={resolveImageUrl(displayImage)}
                       alt={item.label || 'Prop'}
@@ -439,13 +444,13 @@ export default function PropsPanel({
                       loading="lazy"
                     />
                     {isUpscaled && (
-                      <div className="garment-hd-tag" title="4K AI Enhanced">
+                      <div className="garment-hd-badge" title="4K AI Enhanced">
                         <Sparkles size={9} />
                         <span>4K</span>
                       </div>
                     )}
                     {isProcessing && (
-                      <div className="garment-processing-tag" title="Upscaling in background...">
+                      <div className="garment-upscaling-badge" title="Upscaling in background...">
                         <div className="generating-spinner" style={{ width: 8, height: 8 }} />
                         <span>Upscaling</span>
                       </div>
@@ -541,8 +546,8 @@ export default function PropsPanel({
                 key={asgn.pin_number}
                 style={{
                   background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--radius-xs)',
                   padding: '0.45rem 0.6rem',
                   display: 'flex',
                   flexDirection: 'column',
@@ -550,8 +555,8 @@ export default function PropsPanel({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', minWidth: 0 }}>
-                    <span className="assignment-pin-num" style={{ background: '#14b8a6', color: '#fff' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <span className="assignment-pin-num" style={{ background: '#0d9488', color: '#fff' }}>
                       #{asgn.pin_number}
                     </span>
                     <span className="assignment-item-label" style={{ fontWeight: 600, fontSize: '0.78rem' }}>
@@ -578,6 +583,7 @@ export default function PropsPanel({
                         type="button"
                         className={`props-scale-btn ${(asgn.scale_preset || 'medium') === preset.id ? 'active' : ''}`}
                         onClick={() => onUpdatePropScale?.(asgn.pin_number, preset.id)}
+                        aria-pressed={(asgn.scale_preset || 'medium') === preset.id}
                         title={preset.description}
                       >
                         {preset.label.split(' ')[0]}
@@ -591,10 +597,11 @@ export default function PropsPanel({
                   placeholder="Notes (e.g., place on wooden table, soft shadows)"
                   value={asgn.notes || ''}
                   onChange={(e) => onUpdatePropNotes?.(asgn.pin_number, e.target.value)}
+                  aria-label={`Placement notes for prop #${asgn.pin_number}`}
                   style={{
                     fontSize: '0.72rem',
                     background: 'var(--bg-canvas)',
-                    border: '1px solid var(--border-subtle)',
+                    border: '1px solid var(--border-color-hover)',
                     borderRadius: 'var(--radius-xs)',
                     padding: '0.2rem 0.4rem',
                     color: 'var(--text-primary)',
@@ -606,7 +613,7 @@ export default function PropsPanel({
         )}
 
         {/* Custom Direction Input */}
-        <div className="wardrobe-instruction-wrap" style={{ marginTop: '0.5rem' }}>
+        <div className="wardrobe-instruction-input-wrap" style={{ marginTop: '0.5rem' }}>
           <input
             type="text"
             className="wardrobe-instruction-input"
@@ -614,6 +621,7 @@ export default function PropsPanel({
             value={customInstruction}
             onChange={(e) => setCustomInstruction(e.target.value)}
             disabled={isComposing || validAssignments.length === 0}
+            aria-label="Custom prop scene instruction"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isComposeDisabled) {
                 onCompose?.(customInstruction);
@@ -625,7 +633,7 @@ export default function PropsPanel({
         {/* Action Button */}
         <button
           type="button"
-          className="btn-primary w-full wardrobe-compose-btn"
+          className="btn-primary compose-btn"
           onClick={() => onCompose?.(customInstruction)}
           disabled={isComposeDisabled}
           title={hasPendingUpscale ? 'Waiting for 4K upscaling to complete...' : undefined}

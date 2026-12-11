@@ -83,6 +83,22 @@ export default function CanvasViewport({
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
 
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isFullscreen]);
+
 
   const inpaintMeta = generationResult?.inpaint_metadata || generationResult?.schema_json?.inpaint_metadata;
   const maskUrl = generationResult?.mask_url || generationResult?.mask_image_url || inpaintMeta?.mask_url;
@@ -813,6 +829,7 @@ export default function CanvasViewport({
               className="viewport-control-btn"
               onClick={() => setZoom((z) => Math.min(Number((z + 0.25).toFixed(2)), 3))}
               title="Zoom In"
+              aria-label="Zoom in"
             >
               <ZoomIn size={15} />
             </button>
@@ -822,6 +839,7 @@ export default function CanvasViewport({
               className="viewport-control-btn"
               onClick={() => setZoom((z) => Math.max(Number((z - 0.25).toFixed(2)), 0.5))}
               title="Zoom Out"
+              aria-label="Zoom out"
             >
               <ZoomOut size={15} />
             </button>
@@ -833,6 +851,8 @@ export default function CanvasViewport({
                 isSpacePressedRef.current = !isSpacePressed;
               }}
               title="Hold [Spacebar] + Drag to Pan View"
+              aria-label="Toggle pan mode"
+              aria-pressed={isSpacePressed}
             >
               <Hand size={15} />
             </button>
@@ -841,6 +861,7 @@ export default function CanvasViewport({
               className={`viewport-control-btn ${isFullscreen ? 'active' : ''}`}
               onClick={() => setIsFullscreen(!isFullscreen)}
               title="Toggle Fullscreen View"
+              aria-label="Toggle fullscreen view"
               aria-pressed={isFullscreen}
             >
               <Maximize2 size={15} />
@@ -947,6 +968,8 @@ export default function CanvasViewport({
           {mode === 'tag' && <span className="shortcut-hint">Shortcut: ⌘ + Enter</span>}
           {mode === 'refinement' && <span className="shortcut-hint">Prompt in Refinement Thread</span>}
           {mode === 'canvas' && <span className="shortcut-hint">Live Inpaint Preview</span>}
+          {mode === 'wardrobe' && <span className="shortcut-hint">Drag garments onto canvas to pin</span>}
+          {mode === 'props' && <span className="shortcut-hint">Drag or resize prop boxes on canvas</span>}
         </div>
 
         {mode === 'tag' && (

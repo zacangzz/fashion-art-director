@@ -86,7 +86,7 @@ export default function PropPreviewModal({
                     <Palette size={12} /> Identified Colors
                   </span>
                   {copiedText && (
-                    <span className="text-xs text-green-400 inline-flex items-center gap-1">
+                    <span className="text-success" style={{ fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                       <Check size={10} /> Copied
                     </span>
                   )}
@@ -101,8 +101,9 @@ export default function PropPreviewModal({
                       onClick={() => handleCopyText(colorHex)}
                     >
                       <span
-                        className="inline-block w-3 h-3 rounded-full border border-black/15"
+                        className="prop-color-swatch"
                         style={{ backgroundColor: colorHex }}
+                        aria-hidden="true"
                       />
                       <span>{colorHex}</span>
                     </button>
@@ -114,7 +115,7 @@ export default function PropPreviewModal({
             {/* Description & Features */}
             {details.details && (
               <div className="inspector-spec-item highlight-cyan">
-                <span className="spec-label text-cyan-400">
+                <span className="spec-label text-accent">
                   <FileText size={12} /> Description & Features
                 </span>
                 <span className="spec-value">{details.details}</span>

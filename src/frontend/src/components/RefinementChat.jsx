@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Image as ImageIcon,
   Shirt,
+  Box,
   Layers,
   Upload,
   X,
@@ -21,9 +22,7 @@ import {
   Compass,
   AlertCircle,
 } from 'lucide-react';
-import Button from './ui/Button';
 import Badge from './ui/Badge';
-import Card from './ui/Card';
 import BackgroundLibraryModal from './BackgroundLibraryModal';
 import CameraSpatialStagerModal from './CameraSpatialStagerModal';
 import { useBackgroundReference } from '../hooks/useBackgroundReference';
@@ -128,6 +127,7 @@ export default function RefinementChat({
         accept="image/png,image/jpeg,image/webp"
         style={{ display: 'none' }}
         onChange={handleDirectBgUpload}
+        aria-label="Upload background reference image"
       />
 
       {/* Header */}
@@ -155,6 +155,7 @@ export default function RefinementChat({
               onClick={() => onSeedModeChange?.(seedMode === 'locked' ? 'random' : 'locked')}
               title={seedMode === 'locked' ? 'Seed is locked to preserve identity' : 'Seed is randomized for each iteration'}
               aria-label={seedMode === 'locked' ? 'Seed mode locked' : 'Seed mode random'}
+              aria-pressed={seedMode === 'locked'}
             >
               {seedMode === 'locked' ? <Lock size={12} /> : <Unlock size={12} />}
               <span>{seedMode === 'locked' ? 'Locked' : 'Random'}</span>
@@ -204,7 +205,7 @@ export default function RefinementChat({
               aria-pressed={isWardrobeOpen}
               aria-label="Toggle Scene Studio Panel"
             >
-              <Shirt size={13} />
+              {sceneLabel === 'Props' ? <Box size={13} /> : <Shirt size={13} />}
               <span>{sceneLabel}</span>
               {assignmentCount > 0 && <span className="wardrobe-pin-badge">{assignmentCount}</span>}
             </button>

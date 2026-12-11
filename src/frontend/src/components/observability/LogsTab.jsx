@@ -16,8 +16,8 @@ export default function LogsTab({
       <div className="obs-terminal-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Terminal size={16} color="#818cf8" />
-            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#fff' }}>Structured Console Stream</span>
+            <Terminal size={16} color="#93c5fd" aria-hidden="true" />
+            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#ffffff' }}>Structured Console Stream</span>
           </div>
 
           <div className="obs-search-input-wrap" style={{ width: '220px' }}>
@@ -25,6 +25,7 @@ export default function LogsTab({
             <input
               type="text"
               placeholder="Search logs..."
+              aria-label="Search system logs"
               className="obs-search-input"
               value={logSearch}
               onChange={(e) => onLogSearchChange(e.target.value)}
@@ -33,6 +34,7 @@ export default function LogsTab({
 
           <select
             className="obs-search-input"
+            aria-label="Filter log level"
             style={{ width: '120px', padding: '0.45rem 0.65rem' }}
             value={logLevelFilter}
             onChange={(e) => onLogLevelFilterChange(e.target.value)}
@@ -45,7 +47,7 @@ export default function LogsTab({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: '#e4e4e7', cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={autoRefreshLogs}

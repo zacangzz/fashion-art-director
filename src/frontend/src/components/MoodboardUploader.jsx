@@ -4,12 +4,8 @@ import {
   X,
   FileText,
   Sparkles,
-  Loader2,
   MessageSquareText,
   Ratio,
-  RectangleHorizontal,
-  Square,
-  RectangleVertical,
   Image as ImageIcon,
   ArrowRight,
   CheckCircle2,
@@ -30,8 +26,6 @@ export default function MoodboardUploader({
   onPromptChange,
   onAnalyze,
   isAnalyzing = false,
-  aspectRatio = '1:1',
-  onAspectRatioChange = null,
   onDirectPhotoUpload = null,
   isDirectUploading = false,
 }) {
@@ -190,8 +184,15 @@ export default function MoodboardUploader({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
           role="button"
           tabIndex={0}
+          aria-label="Upload 1 to 5 moodboard reference images or PDFs"
         >
           <input
             ref={fileInputRef}
@@ -214,7 +215,7 @@ export default function MoodboardUploader({
           <p className="dropzone-hint">Supports PNG, JPG, WebP & PDF specifications</p>
         </div>
 
-        {uploadError && <div className="error-chip">{uploadError}</div>}
+        {uploadError && <div className="error-chip" role="alert">{uploadError}</div>}
 
         {/* File Previews */}
         {files.length > 0 && (
@@ -242,6 +243,7 @@ export default function MoodboardUploader({
                       handleRemoveFile(idx);
                     }}
                     title="Remove file"
+                    aria-label={`Remove ${file.name}`}
                   >
                     <X size={12} />
                   </button>
@@ -270,13 +272,21 @@ export default function MoodboardUploader({
             rows={3}
             value={prompt}
             onChange={(e) => onPromptChange && onPromptChange(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent?.isComposing) {
+                if (files.length > 0 && prompt.trim() && !isAnalyzing) {
+                  e.preventDefault();
+                  handleAnalyzeClick();
+                }
+              }
+            }}
             placeholder="Enter the required starting scene direction, characters, mood, setting, lighting, and style overrides (e.g. 'A high-fashion editorial portrait in a sunlit modernist villa with tailored neutral wardrobe and warm film tones')..."
             disabled={isAnalyzing}
             required
           />
           <div className="baseline-prompt-hint">
             {!prompt.trim() ? (
-              <span style={{ color: 'var(--accent-warning)', fontWeight: 500 }}>
+              <span className="text-warning" style={{ fontWeight: 500 }}>
                 * Please provide a starting prompt. The vision model will analyze your uploaded references with this prompt to extract visual levers and synthesize the Master Prompt.
               </span>
             ) : (
@@ -338,8 +348,15 @@ export default function MoodboardUploader({
             }}
             onDragLeave={() => setIsDirectDragOver(false)}
             onClick={() => directFileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                directFileInputRef.current?.click();
+              }
+            }}
             role="button"
             tabIndex={0}
+            aria-label="Upload a direct photo to skip moodboard direction"
           >
             <input
               ref={directFileInputRef}

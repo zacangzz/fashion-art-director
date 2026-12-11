@@ -1,6 +1,9 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
+const openModalStack = [];
+let previousBodyOverflow = '';
+
 /**
  * Accessible Modal dialog primitive with backdrop blur, Esc key dismissal, and body scroll lock.
  * 
@@ -37,27 +40,41 @@ export default function Modal({
   ...props
 }) {
   const titleId = useId();
+  const modalTokenRef = useRef(Symbol('modal'));
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
 
-    // Esc key handler
+    const modalToken = modalTokenRef.current;
+    const prevFocus = document.activeElement;
+    if (openModalStack.length === 0) {
+      previousBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openModalStack.push(modalToken);
+
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && openModalStack[openModalStack.length - 1] === modalToken) {
         onCloseRef.current?.();
       }
     };
 
-    // Body scroll lock
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = originalOverflow;
+      const idx = openModalStack.lastIndexOf(modalToken);
+      if (idx !== -1) {
+        openModalStack.splice(idx, 1);
+      }
+      if (openModalStack.length === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+      }
       window.removeEventListener('keydown', handleKeyDown);
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        prevFocus.focus();
+      }
     };
   }, [isOpen]);
 

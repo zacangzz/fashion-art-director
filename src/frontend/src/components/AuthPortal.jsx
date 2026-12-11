@@ -131,7 +131,6 @@ export default function AuthPortal() {
                   type="button"
                   onClick={stopProxy}
                   className="auth-btn-primary"
-                  style={{ background: 'linear-gradient(135deg, #f59e0b, #d97706)', color: '#000000', fontWeight: 600 }}
                   title="Exit proxy mode and return to your authentic administrator account"
                 >
                   <VenetianMask size={14} />
@@ -163,7 +162,7 @@ export default function AuthPortal() {
           /* AUTHENTICATION FORM SCREEN */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {error && (
-              <div className="auth-alert-error">
+              <div className="auth-alert-error" role="alert">
                 <AlertCircle size={16} style={{ flexShrink: 0 }} />
                 <span>{error}</span>
               </div>
@@ -207,10 +206,11 @@ export default function AuthPortal() {
             {/* Email Form */}
             <form onSubmit={handleEmailAuth} className="auth-form">
               <div className="auth-input-group">
-                <label className="auth-label">Email Address</label>
+                <label htmlFor="auth-email-input" className="auth-label">Email Address</label>
                 <div className="auth-input-wrapper">
-                  <Mail size={15} className="auth-input-icon" />
+                  <Mail size={15} className="auth-input-icon" aria-hidden="true" />
                   <input
+                    id="auth-email-input"
                     type="email"
                     required
                     value={email}
@@ -222,10 +222,11 @@ export default function AuthPortal() {
               </div>
 
               <div className="auth-input-group">
-                <label className="auth-label">Password</label>
+                <label htmlFor="auth-password-input" className="auth-label">Password</label>
                 <div className="auth-input-wrapper">
-                  <Lock size={15} className="auth-input-icon" />
+                  <Lock size={15} className="auth-input-icon" aria-hidden="true" />
                   <input
+                    id="auth-password-input"
                     type="password"
                     required
                     value={password}
@@ -290,7 +291,7 @@ export default function AuthPortal() {
 
       {/* Footer Branding */}
       <div className="auth-portal-footer">
-        mise en scène Studio &bull; Powered by Gemini 3.5 &amp; Imagen 3
+        mise en scène Studio &bull; Editorial Visual Direction &amp; Generation
       </div>
     </div>
   );

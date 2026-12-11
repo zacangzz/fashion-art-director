@@ -181,16 +181,14 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen w-full flex flex-col items-center justify-center bg-[#07090e] text-slate-100 gap-4 font-sans select-none">
-        <div className="p-4 rounded-3xl bg-gradient-to-tr from-cyan-500/20 via-slate-800 to-purple-500/20 border border-cyan-500/30 text-cyan-400 shadow-xl shadow-cyan-500/10">
-          <Sparkles size={32} className="animate-spin" />
+      <div className="app-loading-screen" role="status" aria-live="polite">
+        <div className="app-loading-badge">
+          <Sparkles size={28} className="animate-spin" aria-hidden="true" />
         </div>
-        <div className="flex flex-col items-center gap-1">
-          <span className="text-xs font-mono uppercase tracking-[0.25em] text-cyan-400 font-semibold">
-            Fashion Art Director Studio
-          </span>
-          <span className="text-[11px] font-mono text-slate-500">
-            Verifying security credentials & whitelist...
+        <div className="app-loading-text">
+          <span className="app-loading-title">mise en scène</span>
+          <span className="app-loading-subtitle">
+            Verifying security credentials &amp; whitelist...
           </span>
         </div>
       </div>

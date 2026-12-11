@@ -12,7 +12,6 @@ import {
 import Modal from './ui/Modal';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
-import Card from './ui/Card';
 import { resolveImageUrl } from '../services/apiClient';
 
 /**
@@ -87,8 +86,12 @@ export default function BackgroundLibraryModal({
 
       {/* Main Grid View */}
       <div className="bg-library-grid-container" tabIndex={0} role="region" aria-label="Stored Backgrounds Grid">
-        {library.length === 0 && !isLoading ? (
-          <div className="bg-library-empty-state" onClick={handleTriggerUpload}>
+        {isLoading && library.length === 0 ? (
+          <div className="bg-library-empty-state" role="status">
+            <span className="text-muted">Loading background library...</span>
+          </div>
+        ) : library.length === 0 ? (
+          <div className="bg-library-empty-state">
             <div className="bg-empty-icon-wrap">
               <Upload size={28} className="text-accent" />
             </div>
@@ -101,10 +104,7 @@ export default function BackgroundLibraryModal({
               size="sm"
               icon={<Upload size={14} />}
               loading={isUploading}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTriggerUpload();
-              }}
+              onClick={handleTriggerUpload}
             >
               Upload First Background
             </Button>
@@ -121,6 +121,7 @@ export default function BackgroundLibraryModal({
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       onSelectBackground(item);

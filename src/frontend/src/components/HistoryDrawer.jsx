@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   History,
   X,
@@ -36,6 +36,24 @@ export default function HistoryDrawer({
   const [expandedPromptIds, setExpandedPromptIds] = useState([]);
   const [copiedId, setCopiedId] = useState(null);
   const [viewingMaskId, setViewingMaskId] = useState(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -57,17 +75,29 @@ export default function HistoryDrawer({
   };
 
   return (
-    <div className="history-drawer-overlay" onClick={onClose}>
+    <div
+      className="history-drawer-overlay"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Generation Lineage and History"
+    >
       <div className="history-drawer-panel" onClick={(e) => e.stopPropagation()}>
         {/* Drawer Header */}
         <div className="history-header">
           <div className="history-title-group">
-            <History size={18} className="text-accent" />
+            <History size={18} className="text-accent" aria-hidden="true" />
             <span className="history-title">Generation Lineage & History</span>
             <span className="history-badge">{history.length} records</span>
           </div>
 
-          <button type="button" className="history-close-btn" onClick={onClose} title="Close History">
+          <button
+            type="button"
+            className="history-close-btn"
+            onClick={onClose}
+            title="Close History"
+            aria-label="Close history drawer"
+          >
             <X size={18} />
           </button>
         </div>
@@ -200,7 +230,7 @@ export default function HistoryDrawer({
                         <span className="history-step-cost-sub">(+{formatSpendSGD(stepCostSgd, stepCostUsd)})</span>
                       )}
                       {accumTokens > 0 && (
-                        <span className="history-tokens-sub">({formatTokens(accumTokens)} tok)</span>
+                        <span className="history-step-tokens-sub">({formatTokens(accumTokens)} tok)</span>
                       )}
                     </div>
 

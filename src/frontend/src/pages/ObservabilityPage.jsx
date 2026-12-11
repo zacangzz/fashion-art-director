@@ -33,6 +33,7 @@ import RunsTab from '../components/observability/RunsTab';
 import EventsTab from '../components/observability/EventsTab';
 import LogsTab from '../components/observability/LogsTab';
 import DatabaseTab from '../components/observability/DatabaseTab';
+import Modal from '../components/ui/Modal';
 
 const COMPONENT_TAG_CLASSES = {
   generation: 'obs-badge-generation',
@@ -335,19 +336,47 @@ export default function ObservabilityPage() {
     }
   };
 
-  // Admin gate: block non-admins from rendering observability UI
-  if (!isAuthLoading && (!currentUser || !hasAdminAccess)) {
+  // Admin gate: hold loading state and block non-admins from rendering observability UI
+  useEffect(() => {
+    if (!selectedEvent && !selectedDbRow) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        if (selectedDbRow) setSelectedDbRow(null);
+        else if (selectedEvent) setSelectedEvent(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [selectedEvent, selectedDbRow]);
+
+  if (isAuthLoading) {
+    return (
+      <div className="app-loading-screen" role="status" aria-live="polite">
+        <div className="app-loading-badge">
+          <Activity size={24} className="animate-spin" aria-hidden="true" />
+        </div>
+        <span className="app-loading-subtitle">Verifying administrator access...</span>
+      </div>
+    );
+  }
+
+  if (!currentUser || !hasAdminAccess) {
     return (
       <div className="obs-page-wrapper" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '2rem' }}>
         <div style={{ maxWidth: '460px', width: '100%', padding: '2rem', background: 'var(--bg-surface)', border: '1px solid var(--border-color)', textAlign: 'center' }}>
           <ShieldAlert size={36} style={{ color: 'var(--accent-danger)', margin: '0 auto 1rem' }} />
-          <h1 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.5rem', color: 'var(--text-primary)' }}>
+          <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.25rem', fontWeight: 500, marginBottom: '0.5rem', color: 'var(--text-primary)' }}>
             Access Denied — Administrator Required
           </h1>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
             Studio telemetry, system logs, and database inspection are restricted to approved administrators.
           </p>
-          <a href="/" className="btn btn-primary btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <a href="/" className="btn-primitive btn-primary btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <ArrowLeft size={14} />
             <span>Return to Studio</span>
           </a>
@@ -382,9 +411,10 @@ export default function ObservabilityPage() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <div className="obs-nav-tabs">
+              <nav className="obs-nav-tabs" aria-label="Observability views">
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'runs'}
                   className={`obs-tab-btn ${activeTab === 'runs' ? 'active' : ''}`}
                   onClick={() => setActiveTab('runs')}
                 >
@@ -394,6 +424,7 @@ export default function ObservabilityPage() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'events'}
                   className={`obs-tab-btn ${activeTab === 'events' ? 'active' : ''}`}
                   onClick={() => setActiveTab('events')}
                 >
@@ -403,6 +434,7 @@ export default function ObservabilityPage() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'logs'}
                   className={`obs-tab-btn ${activeTab === 'logs' ? 'active' : ''}`}
                   onClick={() => setActiveTab('logs')}
                 >
@@ -411,13 +443,14 @@ export default function ObservabilityPage() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'db'}
                   className={`obs-tab-btn ${activeTab === 'db' ? 'active' : ''}`}
                   onClick={() => setActiveTab('db')}
                 >
                   <Database size={14} />
                   <span>Database Explorer</span>
                 </button>
-              </div>
+              </nav>
 
               <button
                 type="button"
@@ -505,7 +538,7 @@ export default function ObservabilityPage() {
                   <span className="obs-kpi-val">
                     {stats.average_latencies_ms && Object.values(stats.average_latencies_ms)[0]
                       ? `${(Object.values(stats.average_latencies_ms)[0] / 1000).toFixed(1)}s`
-                      : '1.4s'}
+                      : '—'}
                   </span>
                 </div>
               </div>
@@ -603,7 +636,13 @@ export default function ObservabilityPage() {
       </main>
 
       {selectedEvent && (
-        <div className="obs-drawer-overlay" onClick={() => setSelectedEvent(null)}>
+        <div
+          className="obs-drawer-overlay"
+          onClick={() => setSelectedEvent(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inspect Telemetry Event"
+        >
           <div className="obs-drawer" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -612,7 +651,13 @@ export default function ObservabilityPage() {
                   {selectedEvent.event || selectedEvent.event_type}
                 </span>
               </div>
-              <button type="button" className="obs-copy-btn" onClick={() => setSelectedEvent(null)} title="Close">
+              <button
+                type="button"
+                className="obs-copy-btn"
+                onClick={() => setSelectedEvent(null)}
+                title="Close"
+                aria-label="Close event drawer"
+              >
                 <X size={14} />
               </button>
             </div>
@@ -666,7 +711,13 @@ export default function ObservabilityPage() {
       )}
 
       {selectedDbRow && (
-        <div className="obs-drawer-overlay" onClick={() => setSelectedDbRow(null)}>
+        <div
+          className="obs-drawer-overlay"
+          onClick={() => setSelectedDbRow(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inspect Database Document"
+        >
           <div className="obs-drawer" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -675,7 +726,13 @@ export default function ObservabilityPage() {
                   Document: {selectedDbRow.id || 'Record'}
                 </span>
               </div>
-              <button type="button" className="obs-copy-btn" onClick={() => setSelectedDbRow(null)}>
+              <button
+                type="button"
+                className="obs-copy-btn"
+                onClick={() => setSelectedDbRow(null)}
+                title="Close"
+                aria-label="Close database record drawer"
+              >
                 <X size={14} />
               </button>
             </div>
@@ -687,38 +744,22 @@ export default function ObservabilityPage() {
         </div>
       )}
 
-      {previewImage && (
-        <div className="obs-drawer-overlay" onClick={() => setPreviewImage(null)} style={{ alignItems: 'center', justifyContent: 'center' }}>
-          <div
-            style={{
-              position: 'relative',
-              maxWidth: '90vw',
-              maxHeight: '90vh',
-              background: 'var(--bg-surface, #ffffff)',
-              border: '1px solid var(--border-interactive, #e2e4e9)',
-              borderRadius: 'var(--radius-xs, 0px)',
-              boxShadow: 'var(--shadow-modal)',
-              overflow: 'hidden',
-              padding: '0.5rem',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              className="obs-copy-btn"
-              style={{ position: 'absolute', top: '1rem', right: '1rem', zIndex: 10 }}
-              onClick={() => setPreviewImage(null)}
-            >
-              <X size={16} />
-            </button>
+      <Modal
+        isOpen={Boolean(previewImage)}
+        onClose={() => setPreviewImage(null)}
+        title="Asset Preview"
+        size="xl"
+      >
+        {previewImage && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-inset)', padding: '0.5rem' }}>
             <img
               src={resolveImageUrl(previewImage)}
               alt="Asset Preview"
-              style={{ maxWidth: '100%', maxHeight: '85vh', objectFit: 'contain', borderRadius: 'var(--radius-md)' }}
+              style={{ maxWidth: '100%', maxHeight: '78vh', objectFit: 'contain' }}
             />
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }
