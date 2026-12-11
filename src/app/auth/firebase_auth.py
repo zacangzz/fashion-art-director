@@ -70,7 +70,9 @@ def get_raw_user(request: Request) -> dict:
         }
 
     try:
-        decoded_token = auth.verify_id_token(token, check_revoked=True)
+        # Verify signature locally; check_revoked=True adds an Auth RPC needing firebaseauth.viewer.
+        # Firestore user status in get_current_user handles immediate account disabling.
+        decoded_token = auth.verify_id_token(token)
         return {
             "uid": decoded_token["uid"],
             "email": decoded_token.get("email"),
