@@ -19,6 +19,9 @@ def _is_retryable_error(exc: Exception) -> bool:
         code = getattr(exc, "code", None)
         if code in _TRANSIENT_STATUS_CODES:
             return True
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code in _TRANSIENT_STATUS_CODES:
+        return True
     err_str = str(exc)
     return any(
         token in err_str

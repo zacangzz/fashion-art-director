@@ -308,13 +308,22 @@ def to_image_part(
     return types.Part.from_bytes(data=bytes_to_send, mime_type=eff_mime)
 
 
+def _interaction_content_type_for_mime(mime_type: Optional[str]) -> str:
+    """Returns the Gemini Interactions API content block type for a MIME type."""
+    clean_mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    if clean_mime == "application/pdf":
+        return "document"
+    return "image"
+
+
 def to_interaction_image_input(
     image_bytes: bytes,
     optimize: bool = True,
     max_dimension: int = 5504,
 ) -> dict:
     """
-    Formats image bytes into a dictionary payload for client.interactions.create with base64 data.
+    Formats image or PDF bytes into a Gemini Interactions API payload with base64 data.
+    PDF payloads emit `type: "document"`; raster images emit `type: "image"`.
     """
     if optimize:
         bytes_to_send, eff_mime = optimize_reference_image(
@@ -325,7 +334,7 @@ def to_interaction_image_input(
         eff_mime = detect_image_mime_type(image_bytes)
 
     return {
-        "type": "image",
+        "type": _interaction_content_type_for_mime(eff_mime),
         "data": base64.b64encode(bytes_to_send).decode("utf-8"),
         "mime_type": eff_mime,
     }
@@ -357,14 +366,21 @@ def prepare_interaction_input(
                 txt = item.get("text")
                 if txt and isinstance(txt, str) and txt.strip():
                     interaction_input.append({"type": "text", "text": txt})
-            elif t == "image":
-                interaction_input.append(item)
+            elif t in ("image", "document"):
+                if t == "image" and _interaction_content_type_for_mime(item.get("mime_type")) == "document":
+                    interaction_input.append({**item, "type": "document"})
+                else:
+                    interaction_input.append(item)
             elif "text" in item and item["text"]:
                 txt = str(item["text"])
                 if txt.strip():
                     interaction_input.append({"type": "text", "text": txt})
             elif "data" in item and "mime_type" in item:
-                interaction_input.append({"type": "image", "data": item["data"], "mime_type": item["mime_type"]})
+                interaction_input.append({
+                    "type": _interaction_content_type_for_mime(item["mime_type"]),
+                    "data": item["data"],
+                    "mime_type": item["mime_type"],
+                })
             else:
                 interaction_input.append(item)
         elif hasattr(item, "parts") and getattr(item, "parts", None) is not None:
@@ -378,7 +394,11 @@ def prepare_interaction_input(
             raw_d = item.inline_data.data
             mime_t = getattr(item.inline_data, "mime_type", "image/png")
             b64_d = base64.b64encode(raw_d).decode("utf-8") if isinstance(raw_d, bytes) else str(raw_d)
-            interaction_input.append({"type": "image", "data": b64_d, "mime_type": mime_t})
+            interaction_input.append({
+                "type": _interaction_content_type_for_mime(mime_t),
+                "data": b64_d,
+                "mime_type": mime_t,
+            })
         elif isinstance(item, (list, tuple)):
             for sub in item:
                 _process_item(sub)

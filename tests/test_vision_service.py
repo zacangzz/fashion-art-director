@@ -215,3 +215,28 @@ def test_vision_service_interactions_uses_low_thinking_and_omits_temperature():
     assert call_kwargs["model"] == "gemini-4-hydrogen"
     assert call_kwargs["generation_config"] == {"thinking_level": "low"}
     assert "temperature" not in call_kwargs["generation_config"]
+
+
+def test_vision_service_extract_tag_studio_state_sends_pdf_as_document_block():
+    mock_client = MagicMock()
+    mock_interaction = MagicMock()
+    mock_interaction.text = json.dumps({
+        "narrative": "1990s editorial moodboard from PDF.",
+        "categories": {"mood_era": [{"label": "1990s nostalgia"}]},
+    })
+    mock_client.interactions.create.return_value = mock_interaction
+
+    service = VisionService(api_key="fake_key", client=mock_client)
+    pdf_bytes = b"%PDF-1.5 fake moodboard pdf"
+    state = service.extract_tag_studio_state([pdf_bytes], prompt="1990s summer editorial")
+
+    assert state["narrative"] == "1990s editorial moodboard from PDF."
+    sent_input = mock_client.interactions.create.call_args.kwargs["input"]
+    assert any(
+        item.get("type") == "document" and item.get("mime_type") == "application/pdf"
+        for item in sent_input
+    )
+    assert any(
+        item.get("type") == "text" and "1990s summer editorial" in item.get("text", "")
+        for item in sent_input
+    )

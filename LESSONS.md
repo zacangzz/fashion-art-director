@@ -164,6 +164,8 @@
 * **Gemini 4 Hydrogen (`gemini-4-hydrogen`)**: Supports `thinking_level` values `"low"`, `"medium"`, `"high"` (default), and `"xhigh"`, and rejects `"minimal"`. Vision analysis calls in this repo use `thinking_level="low"` and omit `temperature`.
 * **Nano Banana 3 (`gemini-nano-banana-3`)**: Paid tier only. Supports `1K`, `2K`, `4K`, and `8K` (clamp `512px`/`0.5K` to `1K`). Omit `max_output_tokens`, and do **not** send `thinking_level="low"` (NB3 rejects `"low"` with `400 INVALID_ARGUMENT`; valid values are `"minimal"`, `"medium"`, and `"high"`).
 * **Interactions Usage Fields**: `client.interactions.create()` reports token usage under `usage.total_input_tokens`, `usage.total_output_tokens`, and `usage.total_thought_tokens`. Bill `total_thought_tokens` at the output token rate.
+* **PDF Inputs (`type: "document"`)**: Inline PDFs (`application/pdf`) in `client.interactions.create` must use `{"type": "document", "mime_type": "application/pdf", "data": <b64>}`. Sending PDF bytes with `"type": "image"` fails on `v1` / `gemini-4-hydrogen` with `400 - Unable to process input image`.
+* **Interactions SDK Exceptions**: `google-genai >= 3.x` Interactions calls raise `APIStatusError` (with `.status_code`), not `genai.errors.APIError` (with `.code`). Check both attributes for HTTP error mapping and retries.
 
 ---
 

@@ -9,8 +9,10 @@ from app.services.generation_service import GenerationService
 from app.services.image_generator import ImageGenerator
 from app.utils.image_utils import (
     normalize_interaction_aspect_ratio,
+    prepare_interaction_input,
     to_interaction_image_input,
 )
+from google.genai import types
 from app.db.database import FirestoreManager
 from fake_firestore import FakeFirestoreClient
 
@@ -140,4 +142,55 @@ def test_image_generator_nano_banana_3_defaults_and_params():
     call_kwargs = mock_client.interactions.create.call_args.kwargs
     assert call_kwargs["model"] == "gemini-nano-banana-3"
     assert "generation_config" not in call_kwargs
+
+
+def test_pdf_inputs_emit_document_blocks_without_mutating_caller():
+    pdf_bytes = b"%PDF-1.5 fake moodboard document"
+    expected_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+
+    for optimize_flag in (True, False):
+        block = to_interaction_image_input(pdf_bytes, optimize=optimize_flag)
+        assert block == {
+            "type": "document",
+            "data": expected_b64,
+            "mime_type": "application/pdf",
+        }
+
+    legacy_dict = {
+        "type": "image",
+        "mime_type": "application/pdf",
+        "data": expected_b64,
+    }
+    bare_dict = {
+        "data": expected_b64,
+        "mime_type": "application/pdf",
+    }
+    pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
+
+    prepared = prepare_interaction_input([
+        pdf_bytes,
+        bare_dict,
+        legacy_dict,
+        pdf_part,
+        "Extract visual tags",
+    ])
+    assert isinstance(prepared, list)
+    assert len(prepared) == 5
+    for idx in range(4):
+        assert prepared[idx]["type"] == "document"
+        assert prepared[idx]["mime_type"] == "application/pdf"
+        assert prepared[idx]["data"] == expected_b64
+    assert prepared[4] == {"type": "text", "text": "Extract visual tags"}
+    assert legacy_dict["type"] == "image"  # Caller dict must not be mutated
+
+
+def test_png_input_still_emits_image_block():
+    img = Image.new("RGB", (64, 64), color=(12, 34, 56))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+
+    prepared = prepare_interaction_input([raw_bytes, "Describe"])
+    assert prepared[0]["type"] == "image"
+    assert prepared[0]["mime_type"] == "image/png"
 
