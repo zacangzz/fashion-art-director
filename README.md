@@ -1,171 +1,199 @@
-# Fashion AI Studio (Image Gen Pipeline)
+# mise en scène — Fashion AI Studio
 
-> **Creative & Fashion AI Studio** — An enterprise-grade, deterministic creative studio and image generation pipeline that transforms moodboard imagery and artistic intent into reproducible, high-fidelity visual assets powered by Google GenAI multimodal models (`gemini-4-hydrogen`, `gemini-nano-banana-3`, `gemini-nano-banana-2.1`).
+Deterministic creative studio and image generation pipeline built on the Google GenAI Interactions API. It transforms moodboard references and creative direction into reproducible 4K visual assets using `gemini-4-hydrogen` for vision analysis and `gemini-nano-banana-3` for image generation and inpainting.
 
 ---
 
-## 🌐 Live Production Deployment
+## Live Production Deployment
 
 | Service | Endpoint URL | Description |
 |---|---|---|
-| **Production Web App** | [https://ai-art-director-prod.web.app](https://ai-art-director-prod.web.app) | Global Firebase Hosting CDN + Edge Routing |
-| **Cloud Run Backend** | [https://fashion-art-director-1012864945903.asia-southeast1.run.app](https://fashion-art-director-1012864945903.asia-southeast1.run.app) | Auto-scaling FastAPI container service (`asia-southeast1`) |
-| **Studio Observability** | [https://ai-art-director-prod.web.app/observability](https://ai-art-director-prod.web.app/observability) | Real-time audit logs, telemetry, cost tracking & DB explorer |
-| **API Health Check** | [https://ai-art-director-prod.web.app/health](https://ai-art-director-prod.web.app/health) | Live service health check (`200 OK`) |
+| Production Web App | [https://ai-art-director-prod.web.app](https://ai-art-director-prod.web.app) | Global Firebase Hosting CDN and edge routing |
+| Cloud Run Backend | [https://fashion-art-director-1012864945903.asia-southeast1.run.app](https://fashion-art-director-1012864945903.asia-southeast1.run.app) | Auto-scaling FastAPI service (`asia-southeast1`) |
+| Studio Observability | [https://ai-art-director-prod.web.app/observability](https://ai-art-director-prod.web.app/observability) | Admin-only audit logs, traces, cost metrics, and database explorer |
+| API Health Check | [https://ai-art-director-prod.web.app/health](https://ai-art-director-prod.web.app/health) | Live service health check (`200 OK`) |
 
 ---
 
-## 🚀 Key Capabilities
+## 4-Step Studio Workflow
 
-1. **5-Step Sequential Creative Workflow**:
-   - **Step 1: Art Direction**: Upload 1–5 moodboard references + prompt to synthesize a 4-phase Master Prompt, 9-category visual levers, and 4 concurrent baseline candidate seeds (or skip via Direct Photo Ingestion).
-   - **Step 2: Refinement**: Conversational natural-language chat studio with reference image conditioning, seed-locking, and interactive thread history timeline.
-   - **Step 3: Canvas Studio**: Surgical spatial inpainting with full-canvas brush masking (`#FFFFFF` edit / `#000000` preserve), undo/redo stack, and boundary-preserving diffusion.
-   - **Step 4: Wardrobe Studio**: Lookbook/sheet auto-detection and segmentation into categorized garment cards, interactive numbered pin-dropping (①, ②, ③) on subjects, and simultaneous multi-image composition.
-   - **Step 5: Export Studio**: Lossless PNG / quality JPEG downloads, AI neural 4K master restoration & upscale, and 1-click 5-ratio production ZIP bundle (`4:5`, `9:16`, `1.85:1`, `1:1`, `1.8:1`) with JSON lineage metadata.
-
-2. **Cloud-Native & Hybrid Architecture**:
-   - **Google Cloud Storage (GCS)**: Scalable binary asset storage (`gs://ai-art-director-prod-store`) with automated CORS and secure HTTP 307 signed URL streaming.
-   - **Cloud Firestore**: Serverless, multi-tenant NoSQL persistence across 7 flat collections with atomic batch writes and pre-computed lineage cost aggregation.
-   - **Firebase Authentication**: Seamless Google OAuth and Email/Password authentication with automatic JWT Bearer token propagation.
-   - **Secret Manager**: Secure API key management (`GEMINI_API_KEY`) accessed directly by Cloud Run runtime service accounts.
-
-3. **Color Constancy & Chroma Preservation**:
-   - Conditioning reference images are passed using lossless PNG/WebP with full ICC profile preservation to eliminate $\text{YUV 4:2:0}$ chroma degradation across iterative refinement turns.
-
-4. **Automated CI/CD Pipeline (Keyless WIF)**:
-   - Automated testing (Pytest + Vitest) and continuous deployment to Cloud Run & Firebase Hosting via GitHub Actions and **Workload Identity Federation (WIF)**.
-
----
-
-## 5-Step Studio Workflow
-
-```
-[ Step 1: Art Direction ]
-    │ Upload 1–5 reference images / PDFs + Prompt (or upload Direct Photo)
-    │ AI extracts 9-category visual levers & synthesizes Master Prompt
-    ▼ Concurrently generates 4 distinct baseline candidates
-[ Step 2: Refinement Studio ]
-    │ Select foundation baseline candidate
-    │ Natural language conversational chat (lighting, mood, background)
-    ▼ Seed-locked conditioning on parent image bytes
-[ Step 3: Canvas Studio (Inpainting) ]
-    │ Paint surgical binary mask over target region
-    ▼ Natural language localized spot editing with boundary blending
-[ Step 4: Wardrobe Studio (Styling) ]
-    │ Auto-segment garment sheets into categorized cards
-    │ Drag & drop numbered pins (①, ②, ③) onto subjects
-    ▼ Multi-image composition conditioning simultaneously
-[ Step 5: Export Studio (Production Delivery) ]
-    │ Lossless PNG / configurable JPEG download
-    │ AI neural 4K master upscale & restoration
-    ▼ Download 1-click 5-Ratio ZIP Production Bundle
+```text
+Step 01 — Art Direction
+  Upload 1–5 moodboard images or PDFs plus a starting prompt (or skip via Direct Photo Ingestion).
+  Extract 9-category visual levers, detect prompt conflicts, and generate 4 concurrent baseline candidates.
+    │
+    ▼
+Step 02 — Adjust
+  • Refinement Chat: Seed-locked conversational editing, background references, and 3D camera/lighting staging.
+  • Canvas Inpainting: Brush binary masks (#FFFFFF edit / #000000 preserve) for localized spot edits.
+    │
+    ▼
+Step 03 — Scene
+  • Wardrobe Studio: Segment lookbook sheets into garment cards, upscale to 4K, and drop numbered pins (①②③).
+  • Props Studio: Segment or upload standalone props, place bounding boxes, and compose objects with scene lighting.
+    │
+    ▼
+Step 04 — Export
+  Upscale and restore a 4K master, download PNG/JPEG/WebP files, or export an 8-preset production ZIP bundle.
 ```
 
+- **Step 01 (Art Direction)**: Analyze moodboards into a structured Master Prompt and editable tags, then render 4 baseline seeds concurrently. Use Direct Photo Ingestion to start directly from an existing photograph.
+- **Step 02 (Adjust)**: Refine iterations through multi-turn chat with optional background harmonization and 3D spatial camera staging, or switch to Canvas Inpainting for pixel-masked edits.
+- **Step 03 (Scene)**: Compose multiple wardrobe items or scene props onto any generation with spatial pin/box grounding and contact shadows.
+- **Step 04 (Export)**: Run neural 4K restoration and download a 1-click ZIP bundle containing the original master, 8 publication presets (`4:5`, `9:16`, `~1.85:1`, `1:1`, `~1.8:1`, 4K UHD landscape, 4K portrait, 4K square), and a `manifest.json` lineage record.
+
 ---
 
-## 🛠️ Local Development Setup
+## Architecture & Security
+
+- **Google GenAI Interactions API**: `gemini-4-hydrogen` (`thinking_level="low"`) drives vision extraction, conflict checks, and spatial grounding. A unified `IMAGEN_MODEL` variable configures generation, refinement, inpainting, and upscaling, defaulting to `gemini-nano-banana-3` with optional `gemini-nano-banana-2.1`, `gemini-3-pro-image`, and `gemini-3.1-flash-lite-image` (`1K`).
+- **Color Constancy**: Reference images pass through lossless PNG/WebP encoding with calibrated sRGB ICC profiles to avoid YUV 4:2:0 chroma drift across turns.
+- **Storage & Signed Media Delivery**: Binary assets store in Google Cloud Storage (`gs://ai-art-director-prod-store`) or local `STORAGE_DIR`. The `/api/images/{file_path:path}` route enforces canonical path checks, HMAC-SHA256 expiring signatures (`exp` and `sig`), a safe MIME allowlist (`PNG`, `JPEG`, `WEBP`, `PDF`), and `X-Content-Type-Options: nosniff`.
+- **Persistence**: Cloud Firestore stores state across 13 collections (`users`, `generations`, `moodboards`, `conversations`, `background_references`, `wardrobe_items`, `composition_assignments`, `prop_items`, `prop_assignments`, `telemetry_events`, `usage_daily`, `model_pricing`, `currency_rates`). `firestore.rules` blocks all direct client reads and writes.
+- **Auth, Spend Caps & Observability**: Firebase Auth (Google OAuth and Email/Password) enforces invite/whitelist approval (`ADMIN_EMAILS`), supports admin user proxying, validates uploads up to 20 MiB by magic bytes, enforces per-user daily spend limits (`DAILY_SPEND_CAP_USD`, returning HTTP `429`), and restricts `/observability` and `/api/telemetry/*` to admins.
+
+---
+
+## Project Layout
+
+```text
+├── src/
+│   ├── app/
+│   │   ├── api/         # FastAPI route handlers (generation, moodboard, wardrobe, props, export, auth, telemetry)
+│   │   ├── auth/        # Firebase ID token verification, whitelist gating, daily spend cap checks
+│   │   ├── db/          # Firestore persistence layer and composite query helpers
+│   │   ├── prompts/     # System and template prompt files loaded at runtime
+│   │   ├── schemas/     # Pydantic request and response models
+│   │   ├── services/    # Core AI orchestration (vision, image generator, generation, wardrobe, props, export, storage)
+│   │   └── utils/       # Interactions client, HMAC signing, upload validation, image utils, pricing, telemetry
+│   └── frontend/        # React + Vite SPA (`Gallery Lumina` theme, split vendor and lazy observability chunks)
+├── scripts/             # User CLI (`manage_users.py`), load tester (`load_test.py`), build freshness check
+├── tests/               # Backend Pytest suite using FakeFirestoreClient and mocked Interactions responses
+└── docs/                # Product requirements, technical spec, database schema, and prompt reference
+```
+
+---
+
+## Local Development Setup
 
 ### Prerequisites
 
-- **Python 3.10+** (managed via [`uv`](https://docs.astral.sh/uv/))
-- **Node.js 20+** and [`pnpm`](https://pnpm.io/)
-- **Google AI Studio API Key** ([Get a key here](https://aistudio.google.com/app/apikey))
+- **Python 3.11+** with [`uv`](https://docs.astral.sh/uv/)
+- **Node.js 22+** with [`pnpm`](https://pnpm.io/) (v10)
+- A **Google AI Studio API key** ([aistudio.google.com](https://aistudio.google.com/app/apikey))
 
-### Quickstart
+### 1. Configure Environment Variables
 
-#### 1. Configure Environment Variables
-Create your local `.env` file:
+Copy the example file and add your API key:
+
 ```bash
 cp .env.example .env
 ```
-Edit `.env` and set your `GEMINI_API_KEY`:
-```ini
-GEMINI_API_KEY=your_actual_google_ai_studio_api_key_here
-PORT=7860
-HOST=127.0.0.1
-DEBUG=True
-STORAGE_DIR=./storage
-VISION_MODEL=gemini-4-hydrogen
-IMAGEN_MODEL=gemini-nano-banana-3
-```
 
-#### 2. Start the Backend API Server
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | — | Google AI Studio API key |
+| `VISION_MODEL` | `gemini-4-hydrogen` | Vision analysis and spatial grounding model |
+| `IMAGEN_MODEL` | `gemini-nano-banana-3` | Image generation, refinement, inpainting, and upscaling model |
+| `DAILY_SPEND_CAP_USD` | `20.0` | Per-user daily UTC spend cap (`HTTP 429` when exceeded) |
+| `ADMIN_EMAILS` | `""` | Comma-separated bootstrap administrator emails |
+| `ENVIRONMENT` | `local` | Runtime environment (`local` disables GCS when unset; `production` hides API docs) |
+| `DEBUG` | `False` | Enables verbose debug logging when `True` |
+| `STORAGE_DIR` | `./storage` | Local fallback directory for image assets |
+| `GCP_PROJECT_ID` | `image-gen-studio-local` | Google Cloud / Firestore project ID |
+| `GCS_BUCKET` | `image-gen-studio-local-bucket` | Google Cloud Storage bucket name |
+
+### 2. Start the Backend Server
+
 ```bash
-# Synchronize Python dependencies with uv
 uv sync
-
-# Launch FastAPI backend with hot reloading
-uv run uvicorn src.app.main:app --host 127.0.0.1 --port 7860 --reload
+uv run uvicorn app.main:app --app-dir src --host 127.0.0.1 --port 7860 --reload
 ```
 
-#### 3. Start the Frontend Development Server
-In a separate terminal:
+### 3. Start the Frontend Dev Server
+
+Open a second terminal:
+
 ```bash
 cd src/frontend
 pnpm install
 pnpm run dev
 ```
-Open **`http://localhost:5173`** in your browser.
+
+Open `http://localhost:5173` in your browser. Vite proxies `/api/*` requests to `http://127.0.0.1:7860`.
+
+### 4. Manage Whitelist Users (Optional)
+
+Use the admin CLI script to list or pre-approve accounts in Firestore:
+
+```bash
+uv run python scripts/manage_users.py list
+uv run python scripts/manage_users.py add --email director@fashionstudio.com --role admin --status approved
+uv run python scripts/manage_users.py update --email user@fashionstudio.com --status disabled
+uv run python scripts/manage_users.py remove --email user@fashionstudio.com
+```
 
 ---
 
-## 🧪 Testing
+## Testing
 
-### Backend Pytest Suite
-Run the 79 backend tests covering services, Firestore management, pricing, and API endpoints:
+### Backend (Pytest)
+
 ```bash
 uv run pytest
 ```
 
-### Frontend Vitest Suite
-Run the 104 frontend unit and component tests:
+### Frontend (Vitest)
+
 ```bash
 cd src/frontend
 pnpm test
 ```
 
-### Live Resiliency & Load Test
-Run concurrency and latency benchmarks against the deployed production service:
+### Live Load Test
+
 ```bash
-python3 scripts/load_test.py
+uv run python scripts/load_test.py
 ```
 
 ---
 
-## 🚢 CI/CD & Deployment
+## CI/CD & Deployment
 
-Deployments are automated through GitHub Actions (`.github/workflows/deploy.yml`) using **Workload Identity Federation**:
+Pushes to `main` trigger `.github/workflows/deploy.yml` via **Workload Identity Federation (WIF)**:
 
-1. Pushing to `main` executes unit and integration tests for both backend and frontend.
-2. Once tests pass, the pipeline builds the multi-stage Docker container and deploys it to Cloud Run.
-3. Firebase Hosting rules, indexes, and static assets are updated automatically.
+1. Run Pytest (`uv run pytest`) and Vitest (`pnpm test`).
+2. Build the multi-stage Docker container (Node 22 frontend build + Python 3.11 non-root runtime) and deploy to Cloud Run.
+3. Build the production Firebase Hosting bundle and deploy Firestore rules, indexes, and hosting assets.
 
-### Manual Deployment via CLI
+### Manual CLI Deployment
 
 ```bash
-# 1. Deploy Cloud Run Backend
+# 1. Deploy Cloud Run backend
 gcloud run deploy fashion-art-director \
   --project=ai-art-director-prod \
   --region=asia-southeast1 \
   --source=. \
   --service-account=studio-runner@ai-art-director-prod.iam.gserviceaccount.com \
   --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest" \
-  --set-env-vars="GCP_PROJECT_ID=ai-art-director-prod,GCS_BUCKET=ai-art-director-prod-store,ENVIRONMENT=production" \
+  --update-env-vars="GCP_PROJECT_ID=ai-art-director-prod,GCS_BUCKET=ai-art-director-prod-store,ENVIRONMENT=production,DAILY_SPEND_CAP_USD=20.0" \
   --memory=2Gi \
   --cpu=2 \
   --timeout=300 \
   --allow-unauthenticated
 
-# 2. Deploy Firebase Hosting
+# 2. Build and deploy Firebase rules, indexes, and hosting
 cd src/frontend && pnpm run build && cd ../..
-npx -y firebase-tools deploy --project=ai-art-director-prod --only firestore:rules,firestore:indexes,hosting
+npx -y firebase-tools@13 deploy --project=ai-art-director-prod --only firestore:rules,firestore:indexes,hosting
 ```
 
 ---
 
-## 📚 Documentation
+## Documentation
 
-- **[Product Requirements Document (PRD)](docs/PRD.md)**: Product vision, user journeys, 5-step workflow, and cloud architecture.
-- **[Technical Specifications (SPEC)](docs/SPEC.md)**: Firestore schemas, REST API endpoints, multi-turn prompting architecture, and WIF CI/CD specification.
-- **[Lessons Learned & API Insights](LESSONS.md)**: Resolution limits, color drift mitigation, structured outputs, and cloud configuration gotchas.
+- [Product Requirements Document](docs/PRD.md): Product goals, workflow journeys, and cloud architecture.
+- [Technical Specifications](docs/SPEC.md): Firestore collections, API endpoints, and CI/CD specification.
+- [Prompts Reference](docs/prompts_doc.md): System instructions and templating design.
+- [Design System](DESIGN.md): Gallery Lumina visual hierarchy, typography, and spacing tokens.
+- [Lessons Learned](LESSONS.md): Gemini Interactions API behavior, resolution limits, and color constancy notes.
+- [Repository Guidelines](AGENTS.md): Engineering conventions for backend, frontend, and documentation.

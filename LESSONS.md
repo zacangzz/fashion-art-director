@@ -164,3 +164,15 @@
 * **Gemini 4 Hydrogen (`gemini-4-hydrogen`)**: Supports `thinking_level` values `"low"`, `"medium"`, `"high"` (default), and `"xhigh"`, and rejects `"minimal"`. Vision analysis calls in this repo use `thinking_level="low"` and omit `temperature`.
 * **Nano Banana 3 (`gemini-nano-banana-3`)**: Paid tier only. Supports `1K`, `2K`, `4K`, and `8K` (clamp `512px`/`0.5K` to `1K`). Omit `max_output_tokens`, and do **not** send `thinking_level="low"` (NB3 rejects `"low"` with `400 INVALID_ARGUMENT`; valid values are `"minimal"`, `"medium"`, and `"high"`).
 * **Interactions Usage Fields**: `client.interactions.create()` reports token usage under `usage.total_input_tokens`, `usage.total_output_tokens`, and `usage.total_thought_tokens`. Bill `total_thought_tokens` at the output token rate.
+
+---
+
+## Firebase Authentication
+
+### 14. Firebase Admin SDK `verify_id_token(..., check_revoked=True)` IAM Requirement
+* **The Pitfall**: Calling `auth.verify_id_token(token, check_revoked=True)` adds a live Firebase Auth `get_user` RPC on every request. On Cloud Run, if the runtime service account lacks `roles/firebaseauth.viewer` (`firebaseauth.users.get`), every authenticated request fails with `401` (`INSUFFICIENT_PERMISSION`). Unit tests that mock `verify_id_token` do not catch this.
+* **Fix**: Use local JWT verification when the app already enforces user status per request in Firestore (`get_current_user`), or explicitly grant `roles/firebaseauth.viewer` to the Cloud Run service account if immediate Firebase-Console-level revocation is required:
+  ```python
+  # Local signature check (no per-request Auth RPC or firebaseauth.viewer role needed)
+  decoded_token = auth.verify_id_token(token)
+  ```
