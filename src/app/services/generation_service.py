@@ -21,6 +21,7 @@ from app.services.prompt_compiler import (
     compile_delta_prompt,
     get_modified_categories,
 )
+from app.utils.image_signing import build_signed_image_url
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
 from app.utils.image_utils import (
@@ -407,7 +408,7 @@ class GenerationService:
         return {
             "id": gen_id,
             "seed": seed,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "created_at": created_at,
             "aspect_ratio": aspect_ratio,
             "resolution": {"width": width, "height": height},
@@ -540,7 +541,7 @@ class GenerationService:
 
         return {
             "generation_id": gen_id,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "seed": seed,
             "aspect_ratio": eff_aspect,
             "resolution": {"width": width, "height": height},
@@ -653,7 +654,7 @@ class GenerationService:
             "seed": seed,
             "compiled_prompt": delta_prompt,
             "negative_prompt": eff_neg_prompt,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "created_at": created_at,
             "aspect_ratio": aspect_ratio,
             "resolution": {"width": width, "height": height},
@@ -928,7 +929,7 @@ class GenerationService:
             "prompt": prompt,
             "compiled_prompt": full_refine_prompt,
             "negative_prompt": eff_neg_prompt,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "created_at": created_at,
             "aspect_ratio": aspect_ratio,
             "resolution": {"width": width, "height": height},
@@ -1010,7 +1011,7 @@ class GenerationService:
 
         inpaint_meta = {
             "mask_path": mask_path,
-            "mask_url": f"/api/images/{mask_path}",
+            "mask_url": build_signed_image_url(mask_path),
             "mask_stats": mask_stats,
             "prompt": prompt,
             "user_inpaint_prompt": prompt,
@@ -1055,8 +1056,8 @@ class GenerationService:
             "prompt": prompt,
             "compiled_prompt": spatial_prompt,
             "negative_prompt": eff_neg_prompt,
-            "image_url": f"/api/images/{master_path}",
-            "mask_url": f"/api/images/{mask_path}",
+            "image_url": build_signed_image_url(master_path),
+            "mask_url": build_signed_image_url(mask_path),
             "created_at": created_at,
             "aspect_ratio": eff_aspect,
             "resolution": {"width": width, "height": height},
@@ -1095,6 +1096,15 @@ class GenerationService:
             raise ValueError(f"Parent generation '{parent_id}' not found")
         self._assert_owner(parent_gen, user_id, "generation")
 
+        normalized_assignments = self._normalize_assignments(assignments)
+        wardrobe_items_by_id: Dict[str, Optional[Dict[str, object]]] = {}
+        for asgn in normalized_assignments:
+            item_id = asgn.get("wardrobe_item_id")
+            if item_id and item_id not in wardrobe_items_by_id:
+                item = self.db.get_wardrobe_item(item_id)
+                self._assert_owner(item, user_id, "wardrobe item")
+                wardrobe_items_by_id[item_id] = item
+
         parent_path = parent_gen.get("master_image_path")
         parent_image_bytes = self._load_image_bytes(parent_path)
 
@@ -1130,8 +1140,6 @@ class GenerationService:
                 except Exception as e:
                     logger.warning(f"On-the-fly photo scene ingestion failed for {parent_id}: {e}")
 
-        normalized_assignments = self._normalize_assignments(assignments)
-
         grounded_data = {}
         if self.wardrobe_service is not None:
             try:
@@ -1166,7 +1174,7 @@ class GenerationService:
         for asgn in normalized_assignments:
             item_id = asgn.get("wardrobe_item_id")
             pin_num = asgn.get("pin_number", 1)
-            item = self.db.get_wardrobe_item(item_id) if item_id else None
+            item = wardrobe_items_by_id.get(item_id) if item_id else None
 
             if item:
                 crop_path = item.get("upscaled_image_path") or item.get("cropped_image_path")
@@ -1337,7 +1345,7 @@ class GenerationService:
             "seed": eff_seed,
             "compiled_prompt": composition_prompt,
             "negative_prompt": comp_neg_prompt,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "created_at": created_at,
             "aspect_ratio": eff_aspect,
             "resolution": {"width": width, "height": height},
@@ -1383,13 +1391,20 @@ class GenerationService:
             raise ValueError(f"Parent generation '{parent_id}' not found")
         self._assert_owner(parent_gen, user_id, "generation")
 
+        normalized_assignments = self._normalize_assignments(assignments)
+        prop_items_by_id: Dict[str, Optional[Dict[str, object]]] = {}
+        for asgn in normalized_assignments:
+            item_id = asgn.get("prop_item_id")
+            if item_id and item_id not in prop_items_by_id:
+                item = self.db.get_prop_item(item_id)
+                self._assert_owner(item, user_id, "prop item")
+                prop_items_by_id[item_id] = item
+
         parent_path = parent_gen.get("master_image_path")
         parent_image_bytes = self._load_image_bytes(parent_path)
 
         eff_aspect = aspect_ratio or parent_gen.get("aspect_ratio", "2:3")
         eff_seed = seed if seed is not None else parent_gen.get("seed", 4289102)
-
-        normalized_assignments = self._normalize_assignments(assignments)
 
         grounded_data = {}
         if self.prop_service is not None:
@@ -1425,7 +1440,7 @@ class GenerationService:
         for asgn in normalized_assignments:
             item_id = asgn.get("prop_item_id")
             pin_num = asgn.get("pin_number", 1)
-            item = self.db.get_prop_item(item_id) if item_id else None
+            item = prop_items_by_id.get(item_id) if item_id else None
 
             if item:
                 crop_path = item.get("upscaled_image_path") or item.get("cropped_image_path")
@@ -1617,7 +1632,7 @@ class GenerationService:
             "seed": eff_seed,
             "compiled_prompt": composition_prompt,
             "negative_prompt": comp_neg_prompt,
-            "image_url": f"/api/images/{master_path}",
+            "image_url": build_signed_image_url(master_path),
             "created_at": created_at,
             "aspect_ratio": eff_aspect,
             "resolution": {"width": width, "height": height},
@@ -1645,11 +1660,13 @@ class GenerationService:
         parent_id: Optional[str] = None,
         moodboard_id: Optional[str] = None,
         chips_snapshot: Optional[object] = None,
+        imagen_model: Optional[str] = None,
         user_id: str = "local_dev_user",
     ) -> Dict[str, object]:
         """
         Legacy single image generation endpoint.
         """
+        active_model = imagen_model or self.model_name
         eff_seed = seed or random.randint(100000, 9999999)
         eff_aspect = aspect_ratio or "1:1"
         eff_neg_prompt = negative_prompt or DEFAULT_NEGATIVE_PROMPT
@@ -1660,7 +1677,7 @@ class GenerationService:
         gen_result = self._call_image_model(
             prompt=prompt,
             aspect_ratio=eff_aspect,
-            model_name=self.model_name,
+            model_name=active_model,
             seed=eff_seed,
             negative_prompt=eff_neg_prompt,
             audit_request_id=req_id,
@@ -1688,7 +1705,7 @@ class GenerationService:
             "aspect_ratio": eff_aspect,
             "resolution_width": width,
             "resolution_height": height,
-            "model_name": self.model_name,
+            "model_name": active_model,
             "cost_usd": call_cost,
             "tokens": call_tokens,
             "accumulated_cost_usd": call_cost,
@@ -1702,7 +1719,7 @@ class GenerationService:
             "compiled_prompt": prompt,
             "negative_prompt": eff_neg_prompt,
             "seed": eff_seed,
-            "master_image_url": f"/api/images/{master_path}",
+            "master_image_url": build_signed_image_url(master_path),
             "resolution": {"width": width, "height": height},
             "cost_usd": call_cost,
             "tokens": call_tokens,

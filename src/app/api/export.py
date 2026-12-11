@@ -7,9 +7,8 @@ from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.dependencies import get_export_service
 from app.schemas.domain import ExportBundleRequest, PrepareExportRequest, PrepareExportResponse
 from app.services.export_service import ExportService
-from app.utils.logger import get_logger
+from app.utils.error_handler import parse_and_raise_http_error
 
-logger = get_logger("api_export")
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 
@@ -26,17 +25,25 @@ def prepare_export(
             user_id=user["uid"],
         )
         return PrepareExportResponse(**result)
-    except (ValueError, FileNotFoundError) as exc:
+    except HTTPException:
+        raise
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
+    except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         )
-    except Exception as exc:
-        logger.error(f"Failed to prepare export master: {exc}", exc_info=True)
+    except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to prepare export master.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
         )
+    except Exception as exc:
+        parse_and_raise_http_error(exc, context="Prepare Export Master")
 
 
 @router.post("/bundle")
@@ -59,8 +66,20 @@ def export_bundle(
                 "Content-Disposition": f'attachment; filename="bundle_{request.generation_id}.zip"'
             },
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except HTTPException:
+        raise
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
+    except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         )

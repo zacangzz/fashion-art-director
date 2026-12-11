@@ -11,6 +11,7 @@ from PIL import Image
 from app.db.database import FirestoreManager
 from app.services.storage_service import StorageService
 from app.services.image_generator import ImageGenerator
+from app.utils.image_signing import build_signed_image_url
 from app.utils.image_utils import (
     resize_and_crop,
     standardize_image_to_srgb,
@@ -113,13 +114,13 @@ class ExportService:
         gen = self.db.get_generation(generation_id)
         if not gen:
             self._audit("export_prepare_error", audit_request_id, error=f"Generation '{generation_id}' not found")
-            raise ValueError(f"Generation '{generation_id}' not found")
+            raise FileNotFoundError(f"Generation '{generation_id}' not found")
         if gen.get("user_id") and gen.get("user_id") != user_id:
             raise PermissionError("Not authorized to export this generation.")
 
         source_path = gen.get("master_image_path")
         if not source_path:
-            raise ValueError(f"Generation '{generation_id}' has no master image path")
+            raise FileNotFoundError(f"Generation '{generation_id}' has no master image path")
         source_bytes = self._load_image_bytes(source_path)
 
         prompt = prompt_override or DEFAULT_UPSCALE_PROMPT
@@ -195,7 +196,7 @@ class ExportService:
         return {
             "export_generation_id": export_id,
             "source_generation_id": generation_id,
-            "master_image_url": f"/api/images/{export_storage_path}",
+            "master_image_url": build_signed_image_url(export_storage_path),
             "width": width,
             "height": height,
             "aspect_ratio": aspect_ratio,
@@ -227,13 +228,13 @@ class ExportService:
         gen = self.db.get_generation(generation_id)
         if not gen:
             self._audit("export_bundle_error", audit_request_id, error=f"Generation '{generation_id}' not found")
-            raise ValueError(f"Generation '{generation_id}' not found")
+            raise FileNotFoundError(f"Generation '{generation_id}' not found")
         if gen.get("user_id") and gen.get("user_id") != user_id:
             raise PermissionError("Not authorized to export this generation.")
 
         source_path = gen.get("master_image_path")
         if not source_path:
-            raise ValueError(f"Generation '{generation_id}' has no master image path")
+            raise FileNotFoundError(f"Generation '{generation_id}' has no master image path")
         source_bytes = standardize_image_to_srgb(self._load_image_bytes(source_path), target_format="PNG")
 
         zip_buf = io.BytesIO()

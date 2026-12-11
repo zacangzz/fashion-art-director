@@ -8,6 +8,14 @@ from app.utils.logger import get_logger
 
 logger = get_logger("auth")
 
+
+def _resolve_db_manager(request: Request):
+    """Resolves `FirestoreManager`, honoring FastAPI `dependency_overrides` in tests."""
+    override = request.app.dependency_overrides.get(get_db_manager)
+    if override is not None:
+        return override()
+    return get_db_manager()
+
 PUBLIC_ROUTES = {
     "/health",
     "/docs",
@@ -120,7 +128,7 @@ def get_current_user_profile(request: Request) -> dict:
     # Local dev user is always admin, sync with DB for real-time spend tracking
     if uid == "local_dev_user":
         try:
-            db = get_db_manager()
+            db = _resolve_db_manager(request)
             caller_record = db.activate_user_on_login(
                 uid="local_dev_user",
                 email=email,
@@ -148,7 +156,7 @@ def get_current_user_profile(request: Request) -> dict:
             }
     else:
         try:
-            db = get_db_manager()
+            db = _resolve_db_manager(request)
             email_verified = raw_user.get("email_verified", False)
             is_bootstrap_admin = bool(email_verified and settings.is_admin_email(email))
             is_auth_me = request.url.path == "/api/auth/me"
@@ -199,7 +207,7 @@ def get_current_user_profile(request: Request) -> dict:
         )
 
     # Locate the target user from database
-    db = get_db_manager()
+    db = _resolve_db_manager(request)
     target_user = db.get_user(proxy_target_id)
     if not target_user and "@" in proxy_target_id:
         target_user = db.get_user_by_email(proxy_target_id)
@@ -316,14 +324,10 @@ def check_daily_spend_cap(
     if float(settings.DAILY_SPEND_CAP_USD or 0.0) <= 0:
         return
 
-    override = request.app.dependency_overrides.get(get_db_manager)
-    if override is not None:
-        db_manager = override()
-    else:
-        try:
-            db_manager = get_db_manager()
-        except Exception as exc:
-            logger.warning(f"Skipping spend cap check (DB unavailable): {exc}")
-            return
+    try:
+        db_manager = _resolve_db_manager(request)
+    except Exception as exc:
+        logger.warning(f"Skipping spend cap check (DB unavailable): {exc}")
+        return
 
     enforce_daily_spend_cap(db_manager, user["uid"])

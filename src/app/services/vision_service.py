@@ -110,13 +110,24 @@ class VisionService:
     @staticmethod
     def _normalize_conflicts(raw_conflicts: object) -> List[Dict[str, object]]:
         """Normalizes raw LLM conflict items into canonical conflict dictionaries."""
+        severity_map = {
+            "critical": "error",
+            "high": "error",
+            "error": "error",
+            "warning": "warning",
+            "warn": "warning",
+            "medium": "warning",
+            "info": "info",
+            "low": "info",
+        }
         conflicts_result: List[Dict[str, object]] = []
         if isinstance(raw_conflicts, list):
             for idx, conflict in enumerate(raw_conflicts):
                 if isinstance(conflict, dict):
+                    raw_sev = str(conflict.get("severity") or "warning").strip().lower()
                     conflicts_result.append({
                         "id": conflict.get("id") or f"conflict_{idx + 1}",
-                        "severity": conflict.get("severity", "warning"),
+                        "severity": severity_map.get(raw_sev, "warning"),
                         "conflicting_elements": conflict.get("conflicting_elements") or [],
                         "categories": conflict.get("categories") or [],
                         "explanation": conflict.get("explanation") or "",

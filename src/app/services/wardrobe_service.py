@@ -18,6 +18,7 @@ from app.schemas.domain import (
     ClothingRegionDetectionResult,
     GarmentExtractedDetails,
 )
+from app.utils.image_signing import build_signed_image_url
 from app.utils.interactions_client import create_text_interaction
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
@@ -294,9 +295,9 @@ class WardrobeService:
             res_item["bbox"] = norm_box
             res_item["extracted_details"] = details
             if not res_item.get("image_url"):
-                res_item["image_url"] = f"/api/images/{crop_storage_path.lstrip('/')}"
+                res_item["image_url"] = build_signed_image_url(crop_storage_path)
             if not res_item.get("source_image_url"):
-                res_item["source_image_url"] = f"/api/images/{source_storage_path.lstrip('/')}"
+                res_item["source_image_url"] = build_signed_image_url(source_storage_path)
             return res_item
 
         max_workers = min(4, max(1, len(items_raw))) if items_raw else 1
@@ -314,6 +315,8 @@ class WardrobeService:
         item = self.db.get_wardrobe_item(item_id)
         if not item:
             raise ValueError(f"Wardrobe item '{item_id}' not found")
+        if item.get("user_id") and user_id and item.get("user_id") != user_id:
+            raise PermissionError("Not authorized to upscale this wardrobe item.")
 
         active_model = imagen_model or self.imagen_model
         request_id = f"upscale_{uuid.uuid4().hex[:8]}"
@@ -401,7 +404,7 @@ class WardrobeService:
                 "label": label,
                 "category": category,
                 "upscaled_image_path": upscaled_storage_path,
-                "upscaled_image_url": f"/api/images/{upscaled_storage_path.lstrip('/')}",
+                "upscaled_image_url": build_signed_image_url(upscaled_storage_path),
                 "upscale_status": "completed",
                 "is_upscaled": True,
                 "cost_usd": upscale_cost,

@@ -634,22 +634,6 @@ export async function upscaleGarment(itemId, { imagenModel } = {}) {
 }
 
 /**
- * Creates or updates a manual cropped garment item in wardrobe.
- * @param {Object} itemData
- * @returns {Promise<Object>}
- */
-export async function createWardrobeItem(itemData) {
-  const response = await authFetch('/api/wardrobe/items', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(itemData),
-  });
-  return handleApiResponse(response, 'Failed to save wardrobe item');
-}
-
-/**
  * Sends a vision region detection request to find subject/clothing bounding boxes.
  * @param {string} generationId
  * @param {string} [visionModel]

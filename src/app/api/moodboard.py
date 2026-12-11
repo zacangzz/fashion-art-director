@@ -440,7 +440,7 @@ def check_conflicts(
         parse_and_raise_http_error(exc, model_name=eff_vision_model, context="Prompt Conflict Check")
 
 
-@router.post("/upload-direct-photo", response_model=DirectPhotoUploadResponse)
+@router.post("/upload-direct-photo", response_model=DirectPhotoUploadResponse, dependencies=[Depends(check_daily_spend_cap)])
 def upload_direct_photo(
     file: UploadFile = File(...),
     aspect_ratio: Optional[str] = Form(None),

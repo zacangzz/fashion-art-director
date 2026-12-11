@@ -31,6 +31,7 @@ from app.services.generation_service import GenerationService
 from app.services.storage_service import StorageService
 from app.services.wardrobe_service import WardrobeService
 from app.utils.error_handler import parse_and_raise_http_error
+from app.utils.image_signing import normalize_storage_path
 from app.utils.upload_utils import ALLOWED_IMAGE_MIMES, read_validated_upload
 
 router = APIRouter(prefix="/api/wardrobe", tags=["wardrobe"])
@@ -202,7 +203,12 @@ def get_wardrobe_source_image(
     """
     Serves the original source sheet image via the unified StorageService.
     """
-    target_path = f"{user['uid']}/wardrobe/sources/{filename}"
+    if "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename.")
+    try:
+        target_path = normalize_storage_path(f"{user['uid']}/wardrobe/sources/{filename}")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename.") from exc
     url = storage_service.get_signed_download_url(target_path)
     return RedirectResponse(url=url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
