@@ -1,13 +1,74 @@
 
-# Instructions for Agents to follow
-* always use uv to manage python packages, DO NOT use pip.
-* update pyproject.toml accordingly when new packages are required, or when packages are no longer required.
-* always use pnpm instead of npm
-* work within the existing .venv, do not create new virtual environments.
-* always ensure that code is written in a way that is easy to understand and maintain.
-    * apply OOP principles, especially using Composition over Inheritance.
-    * do not overly engineer code or create exessive redundancies when simple modular methods work.
-* avoid using in-line prompts, always create prompt templates in a separate file and import them.
+# Repository instructions
+- Do not, under any circumstances, read any .env file
+
+## Code
+
+- Write the least code that fully solves the task. Unnecessary length is a defect.
+- Keep code neat, readable, correct, and complete. Avoid clever one-liners and cryptic names.
+- Keep style consistent. Match the naming, patterns, structure, and formatting of existing code. Where existing code conflicts with this file, follow this file in new or changed code only.
+- Reuse existing code and the standard library before adding code or dependencies.
+- Remove redundant calculations, copies, aliases, wrappers, and abstractions. Add no speculative features or configuration. Do not handle hypothetical cases; raise a clear error instead.
+- Fail loudly and verbosely. Validate inputs and key assumptions at boundaries and after major steps. Raise errors that state what failed, the actual and expected values, and why. Catch specific exceptions only where you can recover or add context; otherwise let them propagate. Never use bare `except`, silent `pass`, or fallback values that hide a failure. Check that new code fails as intended on bad input. Keep existing meaningful checks; they are not unnecessary length.
+- Before finishing, shorten anything that stays readable when shorter.
+
+## Structure
+
+- Order code in the steps a person would follow by hand. Example: basic calculations, candidate evaluation, decisions, construction, application.
+- Give each function one responsibility. Balance size: do not combine unrelated steps, and do not split code into small helpers that force the reader to jump around. Extract a helper only when its name clarifies a step or removes duplication.
+- Build functions to compose. Each takes explicit inputs and returns its result. Do not mutate inputs or use hidden global state. Keep I/O at the edges. You can then change one function or combine it with others without changing the rest. Do not add options for unrequested needs.
+- Use a class when state and behavior belong together. Prefer composition over inheritance, and document what collaborating objects own and do.
+- Keep nesting shallow. Use guard clauses and clear conditions.
+
+## Names, types, comments
+
+- Use descriptive names for intermediate values, masks, indices, and results. Keep conventional names (`X`, `y`) and explain them.
+- Start each module with a docstring that states its purpose and reading order. Give every public class and function a docstring. State inputs, outputs, raised exceptions, array shapes, and assumptions not clear from names and type hints. Document class attributes needed to understand the algorithm.
+- Comment why, not what: non-obvious reasoning, math choices, weighting, stopping conditions, tie-breaking.
+- Add precise type hints to new or changed parameters, returns, and class attributes. Avoid `Any`. Let obvious local types be inferred.
+
+## Python
+
+- Use `uv` for dependencies and Python commands. Do not edit `.venv/`.
+- Follow PEP 8.
+
+## Jupyter notebooks
+
+- Edit only the requested section. Read earlier cells. Reuse their imports, variables, and results.
+- Keep analysis concise and explainable. Keep data-quality checks and statistical interpretation.
+- Start each added or changed code cell with a one-line purpose comment. Add other comments or a short Markdown note only when they clarify the analysis.
+- Copy data only to preserve the original.
+- To show a DataFrame, make it the final expression of the cell. Use `print()` for explanatory or intermediate output. Do not import display helpers.
+- Run changed cells in order with their prerequisites. Inspect the results. Report changes and execution limits.
+
+## Prose
+
+Applies to answers, reports, comments, docstrings, Markdown cells, and commit bodies. Follow ASD-STE100 Simplified Technical English:
+
+- Use short sentences: 20 words or fewer for instructions, 25 or fewer for descriptions. One idea per sentence.
+- Use active voice, simple present tense, and imperative verbs for instructions.
+- Use one word for one meaning, everywhere. Prefer common words. Keep technical terms and code identifiers exact.
+- Keep articles and verbs. Do not write telegraphic text.
+- Avoid idioms, unclear pronouns, and noun strings of more than three words.
+- Put the main point first. Use lists for steps. Keep paragraphs short.
+- Precision and required detail override brevity.
+
+## Git and commits
+
+- Ask for permission before any git command that changes state. Read-only commands need none.
+- When you commit, make atomic commits: one logical change per commit. Keep the repository working after each commit.
+- When asked to write a commit message, return only the message.
+- Subject: `<type>[optional scope][!]: <brief, specific description>`. Write the description in imperative mood.
+- Types:
+  - `feat`: New feature
+  - `fix`: Bug fix
+  - `docs`: Documentation only
+  - `refactor`: Code change that neither fixes a bug nor adds a feature
+  - `test`: Added or corrected tests
+  - `chore`: Build process, tooling, or dependencies
+  - `ci`: CI/CD configuration
+- Add a body after a blank line only when the reason needs explanation. State what changed and why, not implementation steps.
+- Mark breaking changes with `!` before the colon or a `BREAKING CHANGE: <explanation>` footer.
 
 ## LESSONS.md
 * when something new about API is learnt or discovered throuought the iteration and development process, request permission from the user to allow update of the lessons learnt in LESSONS.md with proposed entry
@@ -23,7 +84,7 @@
 ```python
 # PROPER PATTERN: JSON / Structured Text Output
 interaction = client.interactions.create(
-    model="gemini-3.7-flash", # or gemini-3.5-flash-lite
+    model="gemini-4-hydrogen", # or gemini-3.5-flash-lite
     input=user_prompt,
     system_instruction=system_prompt,
     response_format={
@@ -33,7 +94,7 @@ interaction = client.interactions.create(
         # "schema": MyModel.model_json_schema()
     },
     generation_config={
-        "temperature": 0.4,
+        "thinking_level": "low",
     }
 )
 output_json_str = interaction.output_text
@@ -41,17 +102,14 @@ output_json_str = interaction.output_text
 
 ### 2. Image Generation Output (`response_format`)
 ```python
-# PROPER PATTERN: Image Output (Nano Banana / Imagen)
+# PROPER PATTERN: Image Output (Nano Banana 3)
 interaction = client.interactions.create(
-    model="gemini-3.1-flash-image", # or gemini-3-pro-image, gemini-3.1-flash-lite-image
+    model="gemini-nano-banana-3", # or gemini-nano-banana-2.1
     input=input_items_or_prompt,
     response_format={
         "type": "image",
         "aspect_ratio": "16:9", # supported: 1:1, 16:9, 9:16, 4:3, 3:4, etc.
-        "image_size": "4K",
-    },
-    generation_config={
-        "temperature": 1.0,
+        "image_size": "4K", # 1K, 2K, 4K (v1); 8K requires v1beta
     }
 )
 ```
