@@ -40,6 +40,7 @@ export default function AdminPortalModal({ isOpen, onClose }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+  const [failedAvatars, setFailedAvatars] = useState({});
 
   // Form state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -307,13 +308,21 @@ export default function AdminPortalModal({ isOpen, onClose }) {
                       const realAdminEmail = userProfile?.real_user?.email || (!userProfile?.is_proxy ? userProfile?.email : null);
                       const isOwnAdminAccount = Boolean((realAdminId && (realAdminId === u.id || realAdminId === u.uid)) || (realAdminEmail && realAdminEmail === u.email));
 
+                      const avatarKey = u.id || u.email;
+                      const showAvatarImg = Boolean(u.photo_url) && !failedAvatars[avatarKey];
+
                       return (
-                        <tr key={u.id || u.email} className={isCurrentProxy ? "admin-row-active-proxy" : ""}>
+                        <tr key={avatarKey} className={isCurrentProxy ? "admin-row-active-proxy" : ""}>
                           {/* Member */}
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                              {u.photo_url ? (
-                                <img src={u.photo_url} alt="" style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }} />
+                              {showAvatarImg ? (
+                                <img
+                                  src={u.photo_url}
+                                  alt=""
+                                  style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }}
+                                  onError={() => setFailedAvatars((prev) => ({ ...prev, [avatarKey]: true }))}
+                                />
                               ) : (
                                 <div className="admin-avatar-fallback">
                                   {(u.email || 'U')[0].toUpperCase()}

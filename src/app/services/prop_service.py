@@ -367,9 +367,9 @@ class PropService:
         res_item["bbox"] = [0.0, 0.0, 1.0, 1.0]
         res_item["extracted_details"] = details
         if not res_item.get("image_url"):
-            res_item["image_url"] = f"/api/images/{crop_storage_path.lstrip('/')}"
+            res_item["image_url"] = build_signed_image_url(crop_storage_path)
         if not res_item.get("source_image_url"):
-            res_item["source_image_url"] = f"/api/images/{source_storage_path.lstrip('/')}"
+            res_item["source_image_url"] = build_signed_image_url(source_storage_path)
 
         self._audit(
             "prop_single_upload_success",

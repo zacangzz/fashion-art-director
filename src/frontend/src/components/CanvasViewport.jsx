@@ -26,6 +26,7 @@ import {
   Move,
   Maximize,
 } from 'lucide-react';
+import { resolveImageUrl } from '../services/apiClient';
 
 export default function CanvasViewport({
   imageUrl = null,
@@ -524,7 +525,7 @@ export default function CanvasViewport({
             }}
           >
             {/* Version A Background: Before / Baseline */}
-            <img src={effectiveBeforeUrl} alt={`Before: ${effectiveBeforeLabel}`} className="split-image-layer layer-a" />
+            <img src={resolveImageUrl(effectiveBeforeUrl)} alt={`Before: ${effectiveBeforeLabel}`} className="split-image-layer layer-a" />
             <span className="comparison-badge badge-before">BEFORE ({effectiveBeforeLabel})</span>
 
             {/* Version B Clipped Layer: After / Regenerated */}
@@ -534,7 +535,7 @@ export default function CanvasViewport({
                 clipPath: `inset(0 0 0 ${sliderPos}%)`,
               }}
             >
-              <img src={imageUrl} alt={`After: ${afterLabel}`} className="split-image-inner" />
+              <img src={resolveImageUrl(imageUrl)} alt={`After: ${afterLabel}`} className="split-image-inner" />
             </div>
             <span className="comparison-badge badge-after">AFTER ({afterLabel})</span>
 
@@ -568,11 +569,11 @@ export default function CanvasViewport({
           >
             <div className="side-by-side-panel">
               <span className="comparison-badge badge-before">BEFORE ({effectiveBeforeLabel})</span>
-              <img src={effectiveBeforeUrl} alt={`Before: ${effectiveBeforeLabel}`} className="side-by-side-image" />
+              <img src={resolveImageUrl(effectiveBeforeUrl)} alt={`Before: ${effectiveBeforeLabel}`} className="side-by-side-image" />
             </div>
             <div className="side-by-side-panel">
               <span className="comparison-badge badge-after">AFTER ({afterLabel})</span>
-              <img src={imageUrl} alt={`After: ${afterLabel}`} className="side-by-side-image" />
+              <img src={resolveImageUrl(imageUrl)} alt={`After: ${afterLabel}`} className="side-by-side-image" />
             </div>
           </div>
         ) : activeDisplayUrl ? (
@@ -600,7 +601,7 @@ export default function CanvasViewport({
               <span className="comparison-badge badge-after">AFTER ({afterLabel})</span>
             )}
             <img
-              src={activeDisplayUrl}
+              src={resolveImageUrl(activeDisplayUrl)}
               alt={isPeeking ? 'Reference Photo' : 'Master Rendered Artwork'}
               className="rendered-canvas-image"
             />

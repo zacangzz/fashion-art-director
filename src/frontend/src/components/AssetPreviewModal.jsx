@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import Modal from './ui/Modal';
 import { formatSpendSGD, formatTokens } from '../utils/formatters';
+import { resolveImageUrl } from '../services/apiClient';
 
 /**
  * Shared quality preview and detail inspector modal shell composed on ui/Modal.
@@ -405,7 +406,7 @@ export default function AssetPreviewModal({
                 {viewMode === 'split' && hasUpscaledImage ? (
                   <div className="preview-split-viewport">
                     <img
-                      src={cropImageUrl}
+                      src={resolveImageUrl(cropImageUrl)}
                       alt="Original Crop"
                       className="preview-split-img preview-original-img"
                       style={{
@@ -419,7 +420,7 @@ export default function AssetPreviewModal({
                       style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
                     >
                       <img
-                        src={hdImageUrl}
+                        src={resolveImageUrl(hdImageUrl)}
                         alt="HD Enhanced"
                         className="preview-split-img preview-hd-img"
                         style={{
@@ -457,7 +458,7 @@ export default function AssetPreviewModal({
                 ) : viewMode === 'source' && hasSourceImage ? (
                   <div className="preview-source-wrapper">
                     <img
-                      src={sourceImageUrl}
+                      src={resolveImageUrl(sourceImageUrl)}
                       alt="Source sheet"
                       className="preview-source-img"
                       style={{
@@ -483,7 +484,7 @@ export default function AssetPreviewModal({
                 ) : (
                   <div className="preview-single-wrapper">
                     <img
-                      src={viewMode === 'crop' ? cropImageUrl : hdImageUrl}
+                      src={resolveImageUrl(viewMode === 'crop' ? cropImageUrl : hdImageUrl)}
                       alt={currentItem.label}
                       className="preview-garment-main-img"
                       style={{

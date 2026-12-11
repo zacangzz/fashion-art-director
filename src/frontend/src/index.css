@@ -943,7 +943,54 @@ body {
   width: 100%;
   height: 100%;
   display: block;
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+}
+
+.baseline-image-loading,
+.baseline-image-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  background: var(--bg-surface-elevated);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.baseline-image-loading {
+  color: var(--text-muted);
+}
+
+.baseline-image-error {
+  color: var(--accent-danger);
+  border: 1px dashed var(--border-color-hover);
+}
+
+.baseline-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-hover);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.baseline-retry-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: var(--bg-surface-hover);
 }
 
 .baseline-card:hover .baseline-image {
@@ -959,7 +1006,8 @@ body {
   z-index: 5;
 }
 
-.baseline-card:hover .baseline-overlay {
+.baseline-card:hover .baseline-overlay,
+.baseline-card:focus-within .baseline-overlay {
   opacity: 1;
 }
 

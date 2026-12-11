@@ -21,6 +21,7 @@ import {
   Box,
 } from 'lucide-react';
 import { formatSpendSGD, formatTokens, formatDateTimeGMT8 } from '../utils/formatters';
+import { resolveImageUrl } from '../services/apiClient';
 
 export default function HistoryDrawer({
   isOpen = false,
@@ -129,9 +130,10 @@ export default function HistoryDrawer({
                 >
                   <div className="history-card-thumb-wrapper">
                     <img
-                      src={isShowingMask ? maskUrl : (item.master_image_url || item.image_url)}
+                      src={resolveImageUrl(isShowingMask ? maskUrl : (item.master_image_url || item.image_url))}
                       alt={isShowingMask ? `Mask for ${item.id}` : `Generation ${item.id}`}
                       className="history-card-thumb"
+                      loading="lazy"
                     />
                     {item.is_baseline ? (
                       <span className="history-type-tag baseline-tag">

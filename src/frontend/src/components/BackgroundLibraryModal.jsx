@@ -13,6 +13,7 @@ import Modal from './ui/Modal';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
 import Card from './ui/Card';
+import { resolveImageUrl } from '../services/apiClient';
 
 /**
  * Reusable Background Library Modal for selecting or uploading background reference images.
@@ -129,7 +130,7 @@ export default function BackgroundLibraryModal({
                 >
                   <div className="bg-card-image-wrap">
                     <img
-                      src={item.thumbnail_url || item.image_url}
+                      src={resolveImageUrl(item.thumbnail_url || item.image_url)}
                       alt={item.original_filename || 'Background reference'}
                       className="bg-card-img"
                       loading="lazy"

@@ -15,6 +15,7 @@ import {
 import Modal from './ui/Modal';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
+import { resolveImageUrl } from '../services/apiClient';
 
 /**
  * Accessible Modal dialog for the Interactive 2D/3D Camera & Subject Spatial Stager.
@@ -228,7 +229,7 @@ export default function CameraSpatialStagerModal({
         >
           {backgroundImageUrl ? (
             <img
-              src={backgroundImageUrl}
+              src={resolveImageUrl(backgroundImageUrl)}
               alt="Reference Environment Background"
               className="stager-bg-image"
             />

@@ -11,16 +11,16 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Layers,
-  Palette,
-  FileText,
   LayoutGrid,
   Columns4,
   Maximize2,
   Scan,
   Ratio,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
-import { CATEGORIES } from '../utils/defaultTags';
+import Modal from './ui/Modal';
+import { resolveImageUrl } from '../services/apiClient';
 
 import {
   parseAspectRatio,
@@ -43,29 +43,26 @@ export default function BaselineSelector({
   selectedBaselineId,
   onSelectBaseline,
   onProceedToStudio,
-  tagState = null,
   aspectRatio = null,
 }) {
   const [zoomedImage, setZoomedImage] = useState(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [isPromptExpanded, setIsPromptExpanded] = useState(false);
-  const [copiedMoodboard, setCopiedMoodboard] = useState(false);
-  const [isMoodboardExpanded, setIsMoodboardExpanded] = useState(true);
+  const [loadedIds, setLoadedIds] = useState({});
+  const [failedIds, setFailedIds] = useState({});
+  const [retryCounts, setRetryCounts] = useState({});
 
   // View settings: fitMode ('contain' | 'cover'), layoutMode ('auto' | '4' | '2')
   const [fitMode, setFitMode] = useState('contain');
   const [layoutMode, setLayoutMode] = useState('auto');
 
-  // Close zoomed modal on Escape key
+  const baselinesSignature = baselines.map((b) => `${b.id}:${b.image_url || ''}`).join('|');
+
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && zoomedImage) {
-        setZoomedImage(null);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [zoomedImage]);
+    setLoadedIds({});
+    setFailedIds({});
+    setRetryCounts({});
+  }, [baselinesSignature]);
 
   if (!baselines || baselines.length === 0) {
     return null;
@@ -101,49 +98,34 @@ export default function BaselineSelector({
     }
   };
 
-  const handleCopyMoodboardInfo = async () => {
-    if (!tagState) return;
-    try {
-      let text = '';
-      if (tagState.master_prompt) {
-        text += `[Master Prompt]\n${tagState.master_prompt}\n\n`;
-      }
-      if (tagState.categories) {
-        text += `[Extracted Visual Levers (9 Categories)]\n`;
-        for (const cat of CATEGORIES) {
-          const list = tagState.categories[cat.key] || [];
-          if (list.length > 0) {
-            const tagStrs = list.map((t) => {
-              if (typeof t === 'string') return t;
-              return `${t.label}${t.weight && t.weight !== 1.0 ? ` (${t.weight.toFixed(1)}x)` : ''}`;
-            });
-            text += `• ${cat.label}: ${tagStrs.join(', ')}\n`;
-          }
-        }
-      }
-      await navigator.clipboard.writeText(text.trim());
-      setCopiedMoodboard(true);
-      setTimeout(() => setCopiedMoodboard(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy moodboard info to clipboard', err);
-    }
+  const handleImageLoad = (id) => {
+    setLoadedIds((prev) => ({ ...prev, [id]: true }));
+    setFailedIds((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
-  // Calculate stats for moodboard info
-  const hasMoodboardInfo = Boolean(
-    tagState &&
-      (tagState.master_prompt ||
-        (tagState.categories && Object.keys(tagState.categories).length > 0))
-  );
+  const handleImageError = (id) => {
+    setFailedIds((prev) => ({ ...prev, [id]: true }));
+  };
 
-  const categoriesWithTags = CATEGORIES.filter((cat) => {
-    const list = tagState?.categories?.[cat.key];
-    return Array.isArray(list) && list.length > 0;
-  });
-
-  const totalTagsCount = categoriesWithTags.reduce((acc, cat) => {
-    return acc + (tagState.categories[cat.key]?.length || 0);
-  }, 0);
+  const handleRetryImage = (e, id) => {
+    e.stopPropagation();
+    setFailedIds((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setLoadedIds((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setRetryCounts((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+  };
 
   return (
     <div className="baseline-selector-container">
@@ -237,24 +219,65 @@ export default function BaselineSelector({
         {baselines.map((baseline, index) => {
           const isSelected = baseline.id === (selectedBaselineId || activeBaseline?.id);
           const itemRatio = parseAspectRatio(baseline.aspect_ratio || activeRatioStr);
+          const resolvedUrl = resolveImageUrl(baseline.image_url);
+          const isLoaded = Boolean(loadedIds[baseline.id]);
+          const isFailed = Boolean(failedIds[baseline.id]) || !resolvedUrl;
+          const retryCount = retryCounts[baseline.id] || 0;
 
           return (
             <div
               key={baseline.id}
               className={`baseline-card ${isSelected ? 'baseline-card-selected' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              aria-label={`Select candidate #${index + 1}, Seed #${baseline.seed}`}
               onClick={() => onSelectBaseline && onSelectBaseline(baseline)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectBaseline && onSelectBaseline(baseline);
+                }
+              }}
             >
               <div
                 className="baseline-image-wrapper"
                 style={{ aspectRatio: itemRatio.cssRatio }}
               >
-                <img
-                  src={baseline.image_url}
-                  alt={`Baseline candidate #${index + 1}`}
-                  className="baseline-image"
-                  style={{ objectFit: fitMode }}
-                  loading="lazy"
-                />
+                {!isFailed && !isLoaded && (
+                  <div className="baseline-image-loading" aria-hidden="true">
+                    <div className="generating-spinner" />
+                    <span>Loading candidate #{index + 1}...</span>
+                  </div>
+                )}
+
+                {isFailed ? (
+                  <div className="baseline-image-error" role="alert">
+                    <AlertCircle size={20} />
+                    <span>Failed to load candidate preview</span>
+                    {resolvedUrl && (
+                      <button
+                        type="button"
+                        className="baseline-retry-btn"
+                        onClick={(e) => handleRetryImage(e, baseline.id)}
+                      >
+                        <RefreshCw size={12} />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <img
+                    key={`${baseline.id}-${retryCount}`}
+                    src={resolvedUrl}
+                    alt={`Baseline candidate #${index + 1}`}
+                    className="baseline-image"
+                    style={{ objectFit: fitMode, opacity: isLoaded ? 1 : 0 }}
+                    onLoad={() => handleImageLoad(baseline.id)}
+                    onError={() => handleImageError(baseline.id)}
+                  />
+                )}
 
                 <div className="baseline-overlay">
                   <button
@@ -271,6 +294,7 @@ export default function BaselineSelector({
                       });
                     }}
                     title="Zoom Preview (Uncropped 100%)"
+                    aria-label={`Zoom preview candidate #${index + 1}`}
                   >
                     <Eye size={16} />
                   </button>
@@ -359,46 +383,37 @@ export default function BaselineSelector({
       )}
 
       {/* Zoom Modal - Uncropped High-Res Preview */}
-      {zoomedImage && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setZoomedImage(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="modal-content-zoom" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-zoom-header">
-              <div className="modal-zoom-meta">
-                <span className="modal-zoom-badge">
-                  Candidate {zoomedImage.index ? `#${zoomedImage.index}` : ''} • Seed #{zoomedImage.seed || 'N/A'}
+      <Modal
+        isOpen={Boolean(zoomedImage)}
+        onClose={() => setZoomedImage(null)}
+        size="xl"
+        closeAriaLabel="Close (Esc)"
+        title={
+          zoomedImage ? (
+            <div className="modal-zoom-meta">
+              <span className="modal-zoom-badge">
+                Candidate {zoomedImage.index ? `#${zoomedImage.index}` : ''} • Seed #{zoomedImage.seed || 'N/A'}
+              </span>
+              {zoomedImage.aspectRatio && (
+                <span className="modal-zoom-ratio-pill">
+                  {zoomedImage.aspectRatio}
                 </span>
-                {zoomedImage.aspectRatio && (
-                  <span className="modal-zoom-ratio-pill">
-                    {zoomedImage.aspectRatio}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                className="modal-close-btn"
-                onClick={() => setZoomedImage(null)}
-                title="Close (Esc)"
-                aria-label="Close (Esc)"
-              >
-                ×
-              </button>
+              )}
             </div>
-
-            <div className="modal-zoom-body">
-              <img
-                src={zoomedImage.url || zoomedImage}
-                alt="Zoomed baseline preview"
-                className="zoomed-image"
-              />
-            </div>
+          ) : null
+        }
+        rawContent
+      >
+        {zoomedImage && (
+          <div className="modal-zoom-body">
+            <img
+              src={resolveImageUrl(zoomedImage.url || zoomedImage)}
+              alt="Zoomed baseline preview"
+              className="zoomed-image"
+            />
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react';
-import { prepareExport, buildApiUrl } from '../services/apiClient';
+import { prepareExport, buildApiUrl, resolveImageUrl } from '../services/apiClient';
 import { getBaseResolution, getMasterResolution } from './BaselineSelector';
 
 export default function ExportStudio({
@@ -302,7 +302,7 @@ export default function ExportStudio({
                 >
                   {/* Base Image Layer: Visible in Original mode, or as Left half in Split mode */}
                   <img
-                    src={compareMode === 'enhanced' ? finalImageUrl : originalImage}
+                    src={resolveImageUrl(compareMode === 'enhanced' ? finalImageUrl : originalImage)}
                     alt={compareMode === 'enhanced' ? 'Enhanced Master' : 'Original Artwork'}
                     className="export-viewport-img base-layer"
                   />
@@ -318,7 +318,7 @@ export default function ExportStudio({
                         }}
                       >
                         <img
-                          src={preparedMaster.master_image_url}
+                          src={resolveImageUrl(preparedMaster.master_image_url)}
                           alt="AI Enhanced Master"
                           className="export-viewport-img"
                         />
@@ -401,7 +401,7 @@ export default function ExportStudio({
               <div className="export-thumbnail-card">
                 <div className="thumbnail-frame" style={{ aspectRatio: cssAspectRatio }}>
                   {originalImage ? (
-                    <img src={originalImage} alt="Chosen Preview" className="thumbnail-img" />
+                    <img src={resolveImageUrl(originalImage)} alt="Chosen Preview" className="thumbnail-img" />
                   ) : (
                     <FileImage size={24} className="text-muted" />
                   )}

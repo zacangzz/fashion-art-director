@@ -14,7 +14,7 @@ import {
   HelpCircle,
   Eye,
 } from 'lucide-react';
-import { uploadWardrobeSheet, fetchWardrobeItems, deleteWardrobeItem, deleteAllWardrobeItems } from '../services/apiClient';
+import { uploadWardrobeSheet, fetchWardrobeItems, deleteWardrobeItem, deleteAllWardrobeItems, resolveImageUrl } from '../services/apiClient';
 import WardrobePreviewModal from './WardrobePreviewModal';
 import { formatSpendSGD, formatTokens } from '../utils/formatters';
 
@@ -371,7 +371,7 @@ export default function WardrobePanel({
                 >
                   <div className="garment-thumb-wrap">
                     <img
-                      src={displayImageUrl}
+                      src={resolveImageUrl(displayImageUrl)}
                       alt={item.label}
                       className="garment-thumb-img"
                       loading="lazy"

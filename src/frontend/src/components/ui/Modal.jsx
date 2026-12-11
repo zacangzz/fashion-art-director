@@ -27,6 +27,7 @@ export default function Modal({
   icon,
   size = 'md',
   showCloseButton = true,
+  closeAriaLabel = 'Close dialog',
   closeOnBackdrop = true,
   rawContent = false,
   containerStyle,
@@ -95,7 +96,8 @@ export default function Modal({
                 type="button"
                 className="modal-close-btn"
                 onClick={() => onCloseRef.current?.()}
-                aria-label="Close dialog"
+                aria-label={closeAriaLabel}
+                title={closeAriaLabel}
               >
                 <X size={18} />
               </button>

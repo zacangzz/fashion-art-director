@@ -20,6 +20,7 @@ import {
   fetchPropItems,
   deletePropItem,
   deleteAllPropItems,
+  resolveImageUrl,
 } from '../services/apiClient';
 import { formatSpendSGD } from '../utils/formatters';
 import { PROP_CATEGORIES, PROP_CATEGORY_COLORS, PROP_SCALE_PRESETS } from '../constants/propCategories';
@@ -432,7 +433,7 @@ export default function PropsPanel({
                 >
                   <div className="garment-thumbnail-box">
                     <img
-                      src={displayImage}
+                      src={resolveImageUrl(displayImage)}
                       alt={item.label || 'Prop'}
                       className="garment-thumb-img"
                       loading="lazy"

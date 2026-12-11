@@ -27,6 +27,7 @@ import Card from './ui/Card';
 import BackgroundLibraryModal from './BackgroundLibraryModal';
 import CameraSpatialStagerModal from './CameraSpatialStagerModal';
 import { useBackgroundReference } from '../hooks/useBackgroundReference';
+import { resolveImageUrl } from '../services/apiClient';
 
 export default function RefinementChat({
   conversationMessages = [],
@@ -224,7 +225,7 @@ export default function RefinementChat({
             >
               <div className="anchor-banner-thumb-wrap">
                 {activeMsg.image_url ? (
-                  <img src={activeMsg.image_url} alt="Active Refinement Anchor" className="anchor-banner-thumb" />
+                  <img src={resolveImageUrl(activeMsg.image_url)} alt="Active Refinement Anchor" className="anchor-banner-thumb" />
                 ) : (
                   <ImageIcon size={14} className="text-muted" />
                 )}
@@ -347,7 +348,7 @@ export default function RefinementChat({
                   {msg.image_url && (
                     <div className="msg-thumbnail-container">
                       <img
-                        src={msg.image_url}
+                        src={resolveImageUrl(msg.image_url)}
                         alt={`Output ${index}`}
                         className="msg-thumb-image"
                         loading="lazy"
@@ -361,7 +362,7 @@ export default function RefinementChat({
                   {msg.background_reference_url && (
                     <div className="msg-thumbnail-container msg-bg-ref-thumb" title="Reference Background Used">
                       <img
-                        src={msg.background_reference_url}
+                        src={resolveImageUrl(msg.background_reference_url)}
                         alt="Reference Background"
                         className="msg-thumb-image"
                         loading="lazy"
@@ -402,7 +403,7 @@ export default function RefinementChat({
           <div className={`bg-attached-preview-card ${bg.isStagingConfigured ? 'has-active-staging' : ''}`}>
             <div className="bg-attached-left">
               <img
-                src={bg.activeBackground.thumbnail_url || bg.activeBackground.image_url}
+                src={resolveImageUrl(bg.activeBackground.thumbnail_url || bg.activeBackground.image_url)}
                 alt="Attached Background Reference"
                 className="bg-attached-thumb"
               />

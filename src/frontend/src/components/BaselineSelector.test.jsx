@@ -129,4 +129,59 @@ describe('BaselineSelector', () => {
     });
     expect(mockWriteText).toHaveBeenCalledWith('A sunlit architectural terrace with terracotta elements.');
   });
+
+  it('loads candidate images eagerly and clears loading state on load', () => {
+    const { container } = render(
+      <BaselineSelector baselines={mockBaselines} selectedBaselineId="gen_1" aspectRatio="9:16" />
+    );
+
+    const imgs = screen.getAllByAltText(/Baseline candidate #/i);
+    expect(imgs).toHaveLength(4);
+    imgs.forEach((img, idx) => {
+      expect(img).not.toHaveAttribute('loading', 'lazy');
+      expect(img).toHaveAttribute('src', mockBaselines[idx].image_url);
+    });
+
+    expect(container.querySelectorAll('.baseline-image-loading')).toHaveLength(4);
+    fireEvent.load(imgs[0]);
+    expect(container.querySelectorAll('.baseline-image-loading')).toHaveLength(3);
+  });
+
+  it('renders error fallback with Retry button and recovers without selecting card', () => {
+    const onSelect = vi.fn();
+    render(
+      <BaselineSelector
+        baselines={mockBaselines}
+        selectedBaselineId="gen_1"
+        onSelectBaseline={onSelect}
+        aspectRatio="9:16"
+      />
+    );
+
+    const img2 = screen.getByAltText('Baseline candidate #2');
+    fireEvent.error(img2);
+
+    expect(screen.getByText(/Failed to load candidate preview/i)).toBeInTheDocument();
+    const retryBtn = screen.getByRole('button', { name: /Retry/i });
+    fireEvent.click(retryBtn);
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Failed to load candidate preview/i)).not.toBeInTheDocument();
+    expect(screen.getByAltText('Baseline candidate #2')).toHaveAttribute('src', '/api/images/gen_2.png');
+  });
+
+  it('supports keyboard Enter and Space to select a candidate card', () => {
+    const onSelect = vi.fn();
+    render(
+      <BaselineSelector baselines={mockBaselines} selectedBaselineId="gen_1" onSelectBaseline={onSelect} />
+    );
+
+    const secondCard = screen.getByText(/Seed #222/i).closest('.baseline-card');
+    fireEvent.keyDown(secondCard, { key: 'Enter' });
+    expect(onSelect).toHaveBeenCalledWith(mockBaselines[1]);
+
+    const thirdCard = screen.getByText(/Seed #333/i).closest('.baseline-card');
+    fireEvent.keyDown(thirdCard, { key: ' ' });
+    expect(onSelect).toHaveBeenCalledWith(mockBaselines[2]);
+  });
 });

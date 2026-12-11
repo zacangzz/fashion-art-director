@@ -9,6 +9,7 @@ import {
   Copy,
   Check,
 } from 'lucide-react';
+import { resolveImageUrl } from '../services/apiClient';
 
 export default function ComparisonModal({
   isOpen = false,
@@ -50,8 +51,8 @@ export default function ComparisonModal({
     return null;
   }
 
-  const urlA = versionA.master_image_url || versionA.image_url;
-  const urlB = versionB.master_image_url || versionB.image_url;
+  const urlA = resolveImageUrl(versionA.master_image_url || versionA.image_url);
+  const urlB = resolveImageUrl(versionB.master_image_url || versionB.image_url);
 
   const promptA = versionA.compiled_prompt || versionA.prompt || '';
   const promptB = versionB.compiled_prompt || versionB.prompt || '';

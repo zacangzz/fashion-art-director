@@ -290,3 +290,113 @@ def test_request_id_middleware_and_cors_allowlist(api_client: TestClient) -> Non
         },
     )
     assert "access-control-allow-origin" not in disallowed_cors_res.headers
+
+
+def test_generate_baselines_returns_signed_servable_urls(
+    api_client: TestClient,
+    db_manager,
+    storage_service: StorageService,
+    sample_png_bytes: bytes,
+) -> None:
+    """Verify Step 1 baseline generation returns signed /api/images/ URLs that return 200 OK."""
+    from app.services.generation_service import GenerationService
+    from app.services.image_generator import ImageGenerator
+    from fakes import make_mock_interactions_client
+
+    mock_client = make_mock_interactions_client(png_bytes=sample_png_bytes)
+    image_gen = ImageGenerator(client=mock_client)
+    gen_service = GenerationService(
+        db_manager=db_manager,
+        storage_service=storage_service,
+        image_generator=image_gen,
+    )
+    app.dependency_overrides[get_generation_service] = lambda: gen_service
+
+    res = api_client.post(
+        "/api/moodboard/generate-baselines",
+        json={
+            "moodboard_id": "mb_signed_test",
+            "master_prompt": "Editorial studio portrait on seamless white backdrop.",
+            "aspect_ratio": "1:1",
+            "categories": {},
+        },
+    )
+    assert res.status_code == 200
+    baselines = res.json()["baselines"]
+    assert len(baselines) == 4
+    for candidate in baselines:
+        url = candidate["image_url"]
+        assert url.startswith("/api/images/")
+        assert "exp=" in url and "sig=" in url
+        img_res = api_client.get(url)
+        assert img_res.status_code == 200
+        unsigned_res = api_client.get(url.split("?", 1)[0])
+        assert unsigned_res.status_code == 403
+
+
+def test_prop_service_single_upload_signs_fallback_urls(
+    storage_service: StorageService,
+    sample_png_bytes: bytes,
+) -> None:
+    """Verify PropService.save_single_prop signs fallback URLs when DB record omits URLs."""
+    import json
+    from app.services.prop_service import PropService
+    from fakes import make_mock_interactions_client
+
+    mock_client = make_mock_interactions_client(
+        text=json.dumps({
+            "material_finish": "Matte ceramic",
+            "color_palette": ["#ffffff"],
+            "placement_hint": "Tabletop",
+            "scale_preset": "small",
+            "details": "Minimalist ceramic vase",
+        })
+    )
+    stub_db = MagicMock()
+    stub_db.create_prop_item.side_effect = lambda user_id, item_data: dict(item_data, user_id=user_id)
+
+    prop_service = PropService(
+        db_manager=stub_db,
+        storage_service=storage_service,
+        api_key="dummy_key",
+        client=mock_client,
+    )
+    item = prop_service.save_single_prop(
+        image_bytes=sample_png_bytes,
+        original_filename="vase.png",
+        user_id="local_dev_user",
+    )
+    assert item["image_url"].startswith("/api/images/") and "exp=" in item["image_url"] and "sig=" in item["image_url"]
+    assert item["source_image_url"].startswith("/api/images/") and "exp=" in item["source_image_url"] and "sig=" in item["source_image_url"]
+
+
+def test_history_resigns_inpaint_metadata_mask_url(
+    api_client: TestClient,
+    db_manager,
+) -> None:
+    """Verify /api/history re-signs both mask_image_url and inpaint_metadata.mask_url."""
+    stale_mask_url = "/api/images/local_dev_user/generations/gen_mask_old.png?exp=1&sig=stale"
+    db_manager.create_generation(
+        user_id="local_dev_user",
+        gen_data={
+            "id": "gen_inpaint_hist_1",
+            "prompt": "Adjust cuff",
+            "compiled_prompt": "Adjust cuff",
+            "master_image_path": "local_dev_user/generations/gen_inpaint_hist_1_master.png",
+            "schema_json": {
+                "inpaint_metadata": {
+                    "mask_path": "local_dev_user/generations/gen_mask_old.png",
+                    "mask_url": stale_mask_url,
+                }
+            },
+        },
+    )
+
+    res = api_client.get("/api/history")
+    assert res.status_code == 200
+    items = res.json()["generations"]
+    assert len(items) == 1
+    item = items[0]
+    assert item["mask_image_url"] != stale_mask_url
+    assert "exp=" in item["mask_image_url"] and "sig=" in item["mask_image_url"]
+    assert item["inpaint_metadata"]["mask_url"] == item["mask_image_url"]

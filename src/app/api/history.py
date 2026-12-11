@@ -20,6 +20,9 @@ def _to_generation_response(r: dict) -> GenerationRecordResponse:
     master_path = r.get("master_image_path", "")
     raw_mask = r.get("mask_image_url")
     signed_mask = build_signed_image_url(raw_mask) if raw_mask else None
+    inpaint_meta = r.get("inpaint_metadata")
+    if isinstance(inpaint_meta, dict) and signed_mask:
+        inpaint_meta = {**inpaint_meta, "mask_url": signed_mask}
     return GenerationRecordResponse(
         id=r["id"],
         parent_id=r.get("parent_id"),
@@ -32,7 +35,7 @@ def _to_generation_response(r: dict) -> GenerationRecordResponse:
         seed=r.get("seed", 0),
         master_image_url=build_signed_image_url(master_path) if master_path else build_signed_image_url(f"{r['id']}_master.png"),
         mask_image_url=signed_mask,
-        inpaint_metadata=r.get("inpaint_metadata"),
+        inpaint_metadata=inpaint_meta,
         aspect_ratio=r.get("aspect_ratio", "1:1"),
         resolution_width=r.get("resolution_width", 3840),
         resolution_height=r.get("resolution_height", 3840),
