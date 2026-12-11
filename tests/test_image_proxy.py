@@ -7,6 +7,7 @@ from app.main import app
 from app.dependencies import get_storage_service
 from app.services.storage_service import StorageService
 from app.config import get_settings
+from app.utils.image_signing import build_signed_image_url
 
 
 def test_image_proxy_serves_local_file(tmp_path):
@@ -22,10 +23,25 @@ def test_image_proxy_serves_local_file(tmp_path):
     app.dependency_overrides[get_storage_service] = lambda: storage_service
     client = TestClient(app)
 
-    res = client.get("/api/images/local_dev_user/generations/test_img.png")
+    signed_url = build_signed_image_url("local_dev_user/generations/test_img.png")
+    res = client.get(signed_url)
     assert res.status_code == 200
     assert res.content == b"\x89PNG\r\n\x1a\nfake_png_data"
     assert res.headers["content-type"] == "image/png"
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert "private, max-age=" in res.headers.get("cache-control", "")
+
+    app.dependency_overrides.clear()
+
+
+def test_image_proxy_rejects_unsigned_and_traversal(tmp_path):
+    storage_service = StorageService(bucket=None, environment="local", storage_dir=str(tmp_path))
+    app.dependency_overrides[get_storage_service] = lambda: storage_service
+    client = TestClient(app)
+
+    assert client.get("/api/images/local_dev_user/generations/test_img.png").status_code == 403
+    assert client.get("/api/images//etc/passwd").status_code == 400
+    assert client.get("/api/images/local_dev_user/../secret.png").status_code in (400, 403)
 
     app.dependency_overrides.clear()
 
@@ -44,12 +60,13 @@ def test_image_proxy_serves_cloud_storage_in_production(monkeypatch):
     app.dependency_overrides[get_storage_service] = lambda: storage_service
     client = TestClient(app)
 
-    # In production, serves bytes directly from Cloud Storage
-    res = client.get("/api/images/prod_user/generations/cloud_img.png")
+    # In production, serves bytes directly from Cloud Storage with private cache headers
+    signed_url = build_signed_image_url("prod_user/generations/cloud_img.png")
+    res = client.get(signed_url)
     assert res.status_code == 200
     assert res.content == b"\x89PNG\r\n\x1a\nfake_cloud_png"
     assert res.headers["content-type"] == "image/png"
-    assert "public, max-age=" in res.headers.get("cache-control", "")
+    assert "private, max-age=" in res.headers.get("cache-control", "")
 
     app.dependency_overrides.clear()
 
@@ -67,7 +84,8 @@ def test_image_proxy_returns_404_when_cloud_blob_not_found(monkeypatch):
     app.dependency_overrides[get_storage_service] = lambda: storage_service
     client = TestClient(app)
 
-    res = client.get("/api/images/prod_user/generations/missing.png")
+    signed_url = build_signed_image_url("prod_user/generations/missing.png")
+    res = client.get(signed_url)
     assert res.status_code == 404
     assert "Image not found on cloud storage" in res.json()["detail"]
 

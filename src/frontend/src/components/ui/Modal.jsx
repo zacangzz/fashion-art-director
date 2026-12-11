@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
 /**
@@ -13,6 +13,8 @@ import { X } from 'lucide-react';
  * @param {'sm' | 'md' | 'lg' | 'xl' | 'full'} [props.size='md']
  * @param {boolean} [props.showCloseButton=true]
  * @param {boolean} [props.closeOnBackdrop=true]
+ * @param {boolean} [props.rawContent=false]
+ * @param {Object} [props.containerStyle]
  * @param {React.ReactNode} [props.footer]
  * @param {string} [props.className='']
  * @param {React.ReactNode} props.children
@@ -26,18 +28,24 @@ export default function Modal({
   size = 'md',
   showCloseButton = true,
   closeOnBackdrop = true,
+  rawContent = false,
+  containerStyle,
   footer,
   className = '',
   children,
   ...props
 }) {
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) return;
 
     // Esc key handler
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        onClose?.();
+        onCloseRef.current?.();
       }
     };
 
@@ -50,13 +58,13 @@ export default function Modal({
       document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleBackdropClick = (e) => {
     if (closeOnBackdrop && e.target === e.currentTarget) {
-      onClose?.();
+      onCloseRef.current?.();
     }
   };
 
@@ -66,16 +74,19 @@ export default function Modal({
       onClick={handleBackdropClick}
       role="dialog"
       aria-modal="true"
-      aria-labelledby={title ? 'modal-title' : undefined}
+      aria-labelledby={title ? titleId : undefined}
       {...props}
     >
-      <div className={`modal-container modal-${size} ${className}`.trim()}>
+      <div
+        className={`modal-container modal-${size} ${className}`.trim()}
+        style={containerStyle}
+      >
         {(title || showCloseButton) && (
           <div className="modal-header">
             <div className="modal-header-text">
               {icon && <span className="modal-header-icon">{icon}</span>}
               <div>
-                {title && <h3 id="modal-title" className="modal-title">{title}</h3>}
+                {title && <h3 id={titleId} className="modal-title">{title}</h3>}
                 {subtitle && <p className="modal-subtitle">{subtitle}</p>}
               </div>
             </div>
@@ -83,7 +94,7 @@ export default function Modal({
               <button
                 type="button"
                 className="modal-close-btn"
-                onClick={onClose}
+                onClick={() => onCloseRef.current?.()}
                 aria-label="Close dialog"
               >
                 <X size={18} />
@@ -92,7 +103,7 @@ export default function Modal({
           </div>
         )}
 
-        <div className="modal-body">{children}</div>
+        {rawContent ? children : <div className="modal-body">{children}</div>}
 
         {footer && <div className="modal-footer">{footer}</div>}
       </div>

@@ -17,19 +17,31 @@ def client():
     return TestClient(app)
 
 
-def test_get_model_config(client):
+from app.config import Settings
+
+
+def test_get_model_config(client, monkeypatch):
     """Verify /api/models/config returns the allowed vision and imagen models with defaults."""
+    monkeypatch.delenv("VISION_MODEL", raising=False)
+    monkeypatch.delenv("IMAGEN_MODEL", raising=False)
+    monkeypatch.setattr("app.api.config.get_settings", lambda: Settings(_env_file=None))
+
     response = client.get("/api/models/config")
     assert response.status_code == 200
     data = response.json()
     assert "available_vision_models" in data
     assert "available_imagen_models" in data
+    assert "gemini-4-hydrogen" in data["available_vision_models"]
     assert "gemini-3.5-flash-lite" in data["available_vision_models"]
-    assert "gemini-3.7-flash" in data["available_vision_models"]
-    assert "gemini-3.1-flash-lite-image" in data["available_imagen_models"]
-    assert "gemini-3.1-flash-image" in data["available_imagen_models"]
+    assert "gemini-3.7-flash" not in data["available_vision_models"]
+    assert "gemini-nano-banana-3" in data["available_imagen_models"]
+    assert "gemini-nano-banana-2.1" in data["available_imagen_models"]
     assert "gemini-3-pro-image" in data["available_imagen_models"]
-    assert data["inpaint_model"] == "gemini-3-pro-image"
+    assert "gemini-3.1-flash-lite-image" in data["available_imagen_models"]
+    assert "gemini-3.1-flash-image" not in data["available_imagen_models"]
+    assert data["default_vision_model"] == "gemini-4-hydrogen"
+    assert data["default_imagen_model"] == "gemini-nano-banana-3"
+    assert "inpaint_model" not in data
 
 
 def test_database_model_name_field():

@@ -1,23 +1,30 @@
+"""FastAPI application entrypoint, middleware, and edge image delivery."""
+
+import asyncio
+import mimetypes
 import os
 import time
-import mimetypes
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, Depends
+from typing import Optional
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response
 
+from app.api import auth, config, export, generation, history, inpaint, moodboard, props, refinement, telemetry, wardrobe
 from app.config import get_settings
-from app.firebase_init import initialize_firebase
 from app.dependencies import get_db_manager, get_storage_service
+from app.firebase_init import initialize_firebase
 from app.services.storage_service import StorageService
-from app.api import moodboard, generation, history, export, inpaint, refinement, wardrobe, props, telemetry, config, auth
+from app.utils.currency_service import sync_daily_exchange_rate
+from app.utils.image_signing import SAFE_SERVABLE_MIME_TYPES, normalize_storage_path, verify_signed_image_url
+from app.utils.logger import get_logger, setup_logging
 from app.utils.telemetry import (
-    set_current_request_id,
-    generate_request_id,
     TelemetryLogger,
+    generate_request_id,
+    set_current_request_id,
+    shutdown_telemetry_executor,
 )
-from app.utils.logger import setup_logging, get_logger
 
 # Initialize structured logging
 setup_logging()
@@ -33,19 +40,19 @@ class GetOnlyStaticFiles(StaticFiles):
         return await super().get_response(path, scope)
 
 
-from app.utils.currency_service import sync_daily_exchange_rate
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(f"Starting Fashion Art Director backend (ENV={settings.ENVIRONMENT})...")
     initialize_firebase()
 
-    # Seed model pricing tiers and sync daily USD/SGD exchange rate
-    try:
+    # Seed model pricing tiers and sync daily USD/SGD exchange rate off the event loop
+    def _startup_sync() -> None:
         db = get_db_manager()
         db.seed_model_pricing()
         sync_daily_exchange_rate(db=db.db)
+
+    try:
+        await asyncio.to_thread(_startup_sync)
     except Exception as exc:
         logger.warning(f"Startup initialization notice (pricing/currency): {exc}")
 
@@ -55,14 +62,19 @@ async def lifespan(app: FastAPI):
         f"Imagen model: '{settings.IMAGEN_MODEL}'"
     )
     yield
+    shutdown_telemetry_executor(wait=True)
     logger.info("Studio backend shutting down.")
 
 
+_is_prod = settings.ENVIRONMENT == "production"
 app = FastAPI(
     title="Fashion Art Director API",
     description="Backend API for Vision Analysis, Lookbook Wardrobe Studio & High-Fashion Image Generation",
     version="2.0.0",
     lifespan=lifespan,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
 )
 
 
@@ -113,16 +125,16 @@ async def log_requests(request: Request, call_next):
         set_current_request_id(None)
 
 
-# Configure CORS
+# Configure CORS without wildcard '*' when allow_credentials=True
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
         "http://localhost:7860",
         "http://127.0.0.1:7860",
         "https://ai-art-director-prod.web.app",
         "https://ai-art-director-prod.firebaseapp.com",
-        "*",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -143,47 +155,55 @@ app.include_router(props.router)
 app.include_router(telemetry.router)
 
 
-# Step 9: Edge Image Delivery & Signed URL Proxy
+def _safe_media_type(path: str) -> str:
+    guessed, _ = mimetypes.guess_type(path)
+    if guessed in SAFE_SERVABLE_MIME_TYPES:
+        return guessed
+    return "application/octet-stream"
+
+
+# Edge Image Delivery & HMAC-Signed URL Proxy
 @app.get("/api/images/{file_path:path}")
 def serve_image(
     file_path: str,
+    exp: Optional[int] = Query(None),
+    sig: Optional[str] = Query(None),
     storage_service: StorageService = Depends(get_storage_service),
 ):
     """
-    Edge image delivery route:
-    - Local Dev (ENVIRONMENT=local): Streams the image file from local disk.
-    - Hosted Production (Cloud Run / GCP): Redirects (307) to the signed GCS download URL.
+    Edge image delivery route guarded by path validation and HMAC expiring signatures.
     """
-    if storage_service.is_local:
-        local_path = storage_service.get_local_file_path(file_path)
-        if os.path.exists(local_path):
-            content_type, _ = mimetypes.guess_type(local_path)
-            return FileResponse(local_path, media_type=content_type or "image/png")
-        raise HTTPException(
-            status_code=404,
-            detail=f"Image not found locally at '{file_path}'.",
-        )
-
-    # Hosted GCP Production: directly download and serve image bytes from Cloud Storage
     try:
-        data = storage_service.download_bytes(file_path)
-        content_type, _ = mimetypes.guess_type(file_path)
-        return Response(
-            content=data,
-            media_type=content_type or "image/png",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
+        clean_path = normalize_storage_path(file_path)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid image path.")
+
+    if not verify_signed_image_url(clean_path, exp, sig):
+        raise HTTPException(status_code=403, detail="Invalid or expired image signature.")
+
+    media_type = _safe_media_type(clean_path)
+    security_headers = {
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+    if storage_service.is_local:
+        try:
+            local_path = storage_service.get_local_file_path(clean_path)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid image path.")
+        if os.path.exists(local_path):
+            return FileResponse(local_path, media_type=media_type, headers=security_headers)
+        raise HTTPException(status_code=404, detail="Image not found.")
+
+    try:
+        data = storage_service.download_bytes(clean_path)
+        return Response(content=data, media_type=media_type, headers=security_headers)
     except FileNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Image not found on cloud storage at '{file_path}'.",
-        )
+        raise HTTPException(status_code=404, detail="Image not found on cloud storage.")
     except Exception as exc:
-        logger.error(f"Error serving cloud image '{file_path}': {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error serving cloud image at '{file_path}': {exc}",
-        )
+        logger.error(f"Error serving cloud image '{clean_path}': {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Error serving cloud image.")
 
 
 @app.get("/health")

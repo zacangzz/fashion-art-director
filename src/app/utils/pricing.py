@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+"""Model token pricing tables, usage metadata extraction, and USD/SGD cost calculation."""
+
 import math
 from typing import Any, Dict, List, Optional
 from app.utils.logger import get_logger
@@ -8,6 +9,44 @@ logger = get_logger("pricing")
 
 # Official Google Gemini API Pricing Specs (source: https://ai.google.dev/gemini-api/docs/pricing)
 OFFICIAL_MODEL_PRICING_SEEDS: List[Dict[str, Any]] = [
+    {
+        "model_name": "gemini-4-hydrogen",
+        "effective_date": "2026-11-12",
+        "prompt_cost_per_m": 1.50,
+        "candidates_cost_per_m": 7.50,
+        "per_image_cost": 0.0,
+        "image_rates": {"default": 0.0},
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+    },
+    {
+        "model_name": "gemini-nano-banana-3",
+        "effective_date": "2026-12-01",
+        "prompt_cost_per_m": 1.50,
+        "candidates_cost_per_m": 7.50,
+        "per_image_cost": 0.1134,
+        "image_rates": {
+            "8K": 0.3402,
+            "4K": 0.1134,
+            "2K": 0.0504,
+            "1K": 0.0336,
+            "default": 0.1134,
+        },
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+    },
+    {
+        "model_name": "gemini-nano-banana-2.1",
+        "effective_date": "2026-10-06",
+        "prompt_cost_per_m": 1.50,
+        "candidates_cost_per_m": 7.50,
+        "per_image_cost": 0.1134,
+        "image_rates": {
+            "4K": 0.1134,
+            "2K": 0.0504,
+            "1K": 0.0336,
+            "default": 0.1134,
+        },
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+    },
     {
         "model_name": "gemini-3.5-flash-lite",
         "effective_date": "2025-01-01",
@@ -144,12 +183,12 @@ def get_model_pricing_for_date(
         except Exception as err:
             logger.debug(f"Firestore model pricing lookup note for {model_key}: {err}")
 
-    # Fallback to seed lookup with fuzzy model matching
+    # Fallback to seed lookup with longest-prefix/substring matching on non-empty keys
     pricing = MODEL_PRICING.get(model_key)
-    if not pricing:
-        for k, v in MODEL_PRICING.items():
-            if k in model_key or model_key in k:
-                pricing = v
+    if not pricing and model_key:
+        for k in sorted(MODEL_PRICING.keys(), key=len, reverse=True):
+            if k in model_key:
+                pricing = MODEL_PRICING[k]
                 break
     if not pricing:
         pricing = DEFAULT_FALLBACK_PRICING
@@ -158,57 +197,42 @@ def get_model_pricing_for_date(
     return pricing
 
 
+def _read_token_int(source: Any, *keys: str) -> int:
+    """Reads the first non-boolean numeric token field from a dict or object."""
+    for key in keys:
+        val = source.get(key) if isinstance(source, dict) else getattr(source, key, None)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return int(val)
+    return 0
+
+
 def extract_usage_metadata(response: Any) -> Dict[str, int]:
     """
-    Extracts usage_metadata directly from Google GenAI SDK response.
-    Returns dictionary with prompt_token_count, candidates_token_count, total_token_count.
+    Extracts token usage from Interactions API (`usage`) or legacy (`usage_metadata`) responses.
+    Includes thought tokens in `candidates_token_count` since thinking tokens bill at output rate.
     """
     if response is None:
         return {"prompt_token_count": 0, "candidates_token_count": 0, "total_token_count": 0}
 
-    usage = getattr(response, "usage_metadata", None) or getattr(response, "usage", None)
-    if usage is not None:
-        prompt_tokens = int(
-            getattr(usage, "prompt_token_count", None)
-            or getattr(usage, "prompt_tokens", 0)
-            or 0
-        )
-        candidates_tokens = int(
-            getattr(usage, "candidates_token_count", None)
-            or getattr(usage, "candidates_tokens", 0)
-            or 0
-        )
-        total_tokens = int(
-            getattr(usage, "total_token_count", None)
-            or getattr(usage, "total_tokens", 0)
-            or (prompt_tokens + candidates_tokens)
-        )
-        return {
-            "prompt_token_count": prompt_tokens,
-            "candidates_token_count": candidates_tokens,
-            "total_token_count": total_tokens,
-        }
-
-    # Handle dictionary representation if response is already serialized
     if isinstance(response, dict):
-        usage_dict = response.get("usage_metadata") or response.get("usage")
-        if isinstance(usage_dict, dict):
-            prompt_tokens = int(usage_dict.get("prompt_token_count", 0) or usage_dict.get("prompt_tokens", 0) or 0)
-            candidates_tokens = int(
-                usage_dict.get("candidates_token_count", 0) or usage_dict.get("candidates_tokens", 0) or 0
-            )
-            total_tokens = int(
-                usage_dict.get("total_token_count", 0)
-                or usage_dict.get("total_tokens", 0)
-                or (prompt_tokens + candidates_tokens)
-            )
-            return {
-                "prompt_token_count": prompt_tokens,
-                "candidates_token_count": candidates_tokens,
-                "total_token_count": total_tokens,
-            }
+        usage = response.get("usage_metadata") or response.get("usage")
+    else:
+        usage = getattr(response, "usage_metadata", None) or getattr(response, "usage", None)
 
-    return {"prompt_token_count": 0, "candidates_token_count": 0, "total_token_count": 0}
+    if usage is None:
+        return {"prompt_token_count": 0, "candidates_token_count": 0, "total_token_count": 0}
+
+    prompt_tokens = _read_token_int(usage, "prompt_token_count", "prompt_tokens", "total_input_tokens")
+    output_tokens = _read_token_int(usage, "candidates_token_count", "candidates_tokens", "total_output_tokens")
+    thought_tokens = _read_token_int(usage, "total_thought_tokens", "thoughts_token_count")
+    candidates_tokens = output_tokens + thought_tokens
+    total_tokens = _read_token_int(usage, "total_token_count", "total_tokens") or (prompt_tokens + candidates_tokens)
+
+    return {
+        "prompt_token_count": prompt_tokens,
+        "candidates_token_count": candidates_tokens,
+        "total_token_count": total_tokens,
+    }
 
 
 def calculate_cost(

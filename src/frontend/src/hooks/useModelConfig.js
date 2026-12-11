@@ -6,18 +6,22 @@ import { fetchModelConfig } from '../services/apiClient';
  */
 export function useModelConfig() {
   const [modelConfig, setModelConfig] = useState({
-    available_vision_models: ['gemini-3.5-flash-lite', 'gemini-3.7-flash'],
-    available_imagen_models: ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image', 'gemini-3-pro-image'],
-    default_vision_model: 'gemini-3.5-flash-lite',
-    default_imagen_model: 'gemini-3.1-flash-image',
-    inpaint_model: 'gemini-3-pro-image',
+    available_vision_models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+    available_imagen_models: [
+      'gemini-nano-banana-3',
+      'gemini-nano-banana-2.1',
+      'gemini-3-pro-image',
+      'gemini-3.1-flash-lite-image',
+    ],
+    default_vision_model: 'gemini-4-hydrogen',
+    default_imagen_model: 'gemini-nano-banana-3',
   });
 
   const [visionModel, setVisionModel] = useState(
-    () => localStorage.getItem('studio_vision_model') || 'gemini-3.5-flash-lite'
+    () => localStorage.getItem('studio_vision_model') || 'gemini-4-hydrogen'
   );
   const [imagenModel, setImagenModel] = useState(
-    () => localStorage.getItem('studio_imagen_model') || 'gemini-3.1-flash-image'
+    () => localStorage.getItem('studio_imagen_model') || 'gemini-nano-banana-3'
   );
 
   const loadModelConfig = useCallback(async () => {
@@ -27,11 +31,26 @@ export function useModelConfig() {
         setModelConfig(cfg);
         const storedVision = localStorage.getItem('studio_vision_model');
         const storedImagen = localStorage.getItem('studio_imagen_model');
-        if (!storedVision && cfg.default_vision_model) {
+        const visionInvalid =
+          !storedVision ||
+          (Array.isArray(cfg.available_vision_models) &&
+            !cfg.available_vision_models.includes(storedVision));
+        const imagenInvalid =
+          !storedImagen ||
+          (Array.isArray(cfg.available_imagen_models) &&
+            !cfg.available_imagen_models.includes(storedImagen));
+
+        if (visionInvalid && cfg.default_vision_model) {
           setVisionModel(cfg.default_vision_model);
+          if (storedVision) {
+            localStorage.setItem('studio_vision_model', cfg.default_vision_model);
+          }
         }
-        if (!storedImagen && cfg.default_imagen_model) {
+        if (imagenInvalid && cfg.default_imagen_model) {
           setImagenModel(cfg.default_imagen_model);
+          if (storedImagen) {
+            localStorage.setItem('studio_imagen_model', cfg.default_imagen_model);
+          }
         }
       }
     } catch (err) {

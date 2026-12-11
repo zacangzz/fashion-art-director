@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   MessageSquare,
   Sparkles,
@@ -19,6 +19,7 @@ import {
   Camera,
   SunMedium,
   Compass,
+  AlertCircle,
 } from 'lucide-react';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
@@ -41,15 +42,25 @@ export default function RefinementChat({
   isWardrobeOpen = false,
   assignmentCount = 0,
   sceneLabel = 'Scene',
+  onError = null,
 }) {
   const [promptInput, setPromptInput] = useState('');
   const [showTuningTray, setShowTuningTray] = useState(true);
+  const [localError, setLocalError] = useState(null);
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
   const bgUploadInputRef = useRef(null);
 
+  const handleBgError = useCallback((message) => {
+    if (onError) {
+      onError(message);
+    } else {
+      setLocalError(message);
+    }
+  }, [onError]);
+
   // Background Reference Domain Hook
-  const bg = useBackgroundReference();
+  const bg = useBackgroundReference({ onError: handleBgError });
 
   useEffect(() => {
     bg.loadLibrary();
@@ -80,12 +91,13 @@ export default function RefinementChat({
       }
       : {};
 
-    onSendRefinement(promptInput.trim(), bgOptions);
+    onSendRefinement?.(promptInput.trim(), bgOptions);
     setPromptInput('');
   };
 
 
   const handleKeyDown = (e) => {
+    if (e.nativeEvent?.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       handleSubmit();
@@ -243,6 +255,15 @@ export default function RefinementChat({
       </div>
 
       {/* Message Timeline */}
+      {localError && !onError && (
+        <div className="wardrobe-error-banner" role="alert">
+          <AlertCircle size={14} />
+          <span>{localError}</span>
+          <button type="button" onClick={() => setLocalError(null)} aria-label="Dismiss error">
+            <X size={12} />
+          </button>
+        </div>
+      )}
       <div className="refinement-messages-list" tabIndex={0} role="feed" aria-label="Refinement History Feed">
         {conversationMessages.length === 0 ? (
           <div className="refinement-empty-state">

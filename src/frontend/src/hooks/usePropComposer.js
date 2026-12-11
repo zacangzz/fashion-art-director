@@ -101,6 +101,13 @@ export function usePropComposer({
     });
   }, []);
 
+  const handleRemovePropAssignmentsByItemId = useCallback((itemId) => {
+    setPropAssignments((prev) => {
+      const filtered = prev.filter((a) => a.prop_item_id !== itemId);
+      return filtered.map((a, idx) => ({ ...a, pin_number: idx + 1 }));
+    });
+  }, []);
+
   const handleClearPropAssignments = useCallback(() => {
     setPropAssignments([]);
   }, []);
@@ -213,6 +220,7 @@ export function usePropComposer({
     handleUpdatePropScale,
     handleUpdatePropNotes,
     handleRemovePropAssignment,
+    handleRemovePropAssignmentsByItemId,
     handleClearPropAssignments,
     handleComposeProps,
   };

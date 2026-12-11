@@ -1,6 +1,11 @@
+"""Unified Firestore persistence, spend tracking, and user whitelist management."""
+
+import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
+from google.cloud import firestore
 from google.cloud.firestore import Client, Increment
+from app.utils.image_signing import build_signed_image_url
 from app.utils.logger import get_logger
 from app.utils.pricing import round_up_cost, OFFICIAL_MODEL_PRICING_SEEDS
 from app.utils.currency_service import get_daily_exchange_rate, get_today_iso_date
@@ -154,6 +159,8 @@ class FirestoreManager:
 
         doc_ref = self.db.collection("moodboards").document(moodboard_id)
         doc = doc_ref.get()
+        if not doc.exists:
+            return
         doc_ref.update({
             "cost_usd": Increment(c_usd),
             "cost_sgd": Increment(c_sgd),
@@ -163,10 +170,9 @@ class FirestoreManager:
             "accumulated_tokens": Increment(tokens),
         })
 
-        if doc.exists:
-            user_id = doc.to_dict().get("user_id")
-            if user_id:
-                self.add_user_spend(user_id=user_id, cost_usd=c_usd, cost_sgd=c_sgd, tokens=tokens)
+        user_id = doc.to_dict().get("user_id")
+        if user_id:
+            self.add_user_spend(user_id=user_id, cost_usd=c_usd, cost_sgd=c_sgd, tokens=tokens)
 
     def get_moodboard(self, moodboard_id: str) -> Optional[Dict[str, Any]]:
         doc = self.db.collection("moodboards").document(moodboard_id).get()
@@ -218,8 +224,6 @@ class FirestoreManager:
                 bg_ref = self.get_background_reference(data["background_reference_id"])
                 if bg_ref:
                     data["background_reference_url"] = bg_ref.get("image_url")
-        if data.get("background_harmonization_meta"):
-            data["background_harmonization_meta"] = data["background_harmonization_meta"]
         return data
 
     def create_generation(self, user_id: str, gen_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -334,9 +338,13 @@ class FirestoreManager:
         query = self.db.collection("generations").where("user_id", "==", user_id)
         if is_baseline is not None:
             query = query.where("is_baseline", "==", is_baseline)
-        docs = list(query.stream())
-        docs.sort(key=lambda d: d.to_dict().get("created_at", ""), reverse=True)
-        return [self._normalize_generation_doc(d.to_dict()) for d in docs[:limit]]
+        try:
+            docs = list(query.order_by("created_at", direction="DESCENDING").limit(limit).stream())
+        except Exception:
+            docs = list(query.stream())
+            docs.sort(key=lambda d: d.to_dict().get("created_at", ""), reverse=True)
+            docs = docs[:limit]
+        return [self._normalize_generation_doc(d.to_dict()) for d in docs]
 
     def get_lineage(self, generation_id: str) -> Dict[str, Any]:
         """
@@ -430,8 +438,8 @@ class FirestoreManager:
         data = dict(data)
         img_path = data.get("image_path", "")
         thumb_path = data.get("thumbnail_path") or img_path
-        data["image_url"] = f"/api/images/{img_path.lstrip('/')}" if img_path else ""
-        data["thumbnail_url"] = f"/api/images/{thumb_path.lstrip('/')}" if thumb_path else ""
+        data["image_url"] = build_signed_image_url(img_path) if img_path else ""
+        data["thumbnail_url"] = build_signed_image_url(thumb_path) if thumb_path else ""
         return data
 
     def create_background_reference(self, user_id: str, bg_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -498,8 +506,8 @@ class FirestoreManager:
         data = dict(data)
         crop_path = data.get("cropped_image_path", "")
         upscale_path = data.get("upscaled_image_path")
-        data["image_url"] = f"/api/images/{crop_path.lstrip('/')}" if crop_path else ""
-        data["upscaled_image_url"] = f"/api/images/{upscale_path.lstrip('/')}" if upscale_path else None
+        data["image_url"] = build_signed_image_url(crop_path) if crop_path else ""
+        data["upscaled_image_url"] = build_signed_image_url(upscale_path) if upscale_path else None
         data["bbox"] = data.get("bbox_json") or data.get("bbox") or []
         data["extracted_details"] = data.get("extracted_details_json") or data.get("extracted_details") or {}
         eff_rate = float(data.get("exchange_rate") or get_daily_exchange_rate(db=self.db))
@@ -717,15 +725,15 @@ class FirestoreManager:
         d["extracted_details"] = d.get("extracted_details_json") or d.get("extracted_details")
         crop = d.get("cropped_image_path")
         if crop:
-            d["image_url"] = crop if crop.startswith("http") or crop.startswith("/api/") else f"/api/images/{crop.lstrip('/')}"
+            d["image_url"] = crop if crop.startswith("http") or crop.startswith("/api/props/") else build_signed_image_url(crop)
         elif d.get("id"):
             d["image_url"] = f"/api/props/items/{d['id']}/image"
         up = d.get("upscaled_image_path")
         if up:
-            d["upscaled_image_url"] = up if up.startswith("http") or up.startswith("/api/") else f"/api/images/{up.lstrip('/')}"
+            d["upscaled_image_url"] = up if up.startswith("http") or up.startswith("/api/props/") else build_signed_image_url(up)
         src = d.get("source_image_path")
         if src:
-            d["source_image_url"] = src if src.startswith("http") or src.startswith("/api/") else f"/api/images/{src.lstrip('/')}"
+            d["source_image_url"] = src if src.startswith("http") or src.startswith("/api/props/") else build_signed_image_url(src)
         d["is_upscaled"] = d.get("upscale_status") == "completed" and bool(d.get("upscaled_image_path"))
         eff_rate = get_daily_exchange_rate(db=self.db)
         c_usd = float(d.get("cost_usd") or 0.0)
@@ -761,6 +769,12 @@ class FirestoreManager:
             "deleted_at": None,
         }
         self.db.collection("prop_items").document(item_id).set(doc_data)
+        self.add_user_spend(
+            user_id=user_id,
+            cost_usd=doc_data["cost_usd"],
+            cost_sgd=doc_data["cost_sgd"],
+            tokens=doc_data["tokens"],
+        )
         return self._normalize_prop_doc(doc_data)
 
     def update_prop_item_details(
@@ -798,21 +812,29 @@ class FirestoreManager:
         if not doc.exists:
             return False
         cur = doc.to_dict()
+        if cur.get("deleted_at") is not None:
+            return False
+
         eff_rate = get_daily_exchange_rate(db=self.db)
-        new_cost_usd = round_up_cost(float(cur.get("cost_usd") or 0.0) + cost_usd, 3)
-        new_cost_sgd = round_up_cost(float(cur.get("cost_sgd") or 0.0) + (cost_usd * eff_rate), 3)
-        new_tokens = int(cur.get("tokens") or 0) + tokens
+        add_usd = round_up_cost(cost_usd, 3)
+        add_sgd = round_up_cost(cost_usd * eff_rate, 3)
         updates: Dict[str, Any] = {
             "upscale_status": upscale_status,
-            "cost_usd": new_cost_usd,
-            "cost_sgd": new_cost_sgd,
-            "tokens": new_tokens,
+            "cost_usd": Increment(add_usd),
+            "cost_sgd": Increment(add_sgd),
+            "tokens": Increment(tokens),
         }
         if upscaled_image_path is not None:
             updates["upscaled_image_path"] = upscaled_image_path
         if upscale_error is not None:
             updates["upscale_error"] = upscale_error
+        elif upscale_status != "failed":
+            updates["upscale_error"] = None
         doc_ref.update(updates)
+
+        user_id = cur.get("user_id")
+        if user_id and (add_usd > 0 or tokens > 0):
+            self.add_user_spend(user_id=user_id, cost_usd=add_usd, cost_sgd=add_sgd, tokens=tokens)
         return True
 
     def get_prop_item(self, item_id: str) -> Optional[Dict[str, Any]]:
@@ -834,20 +856,29 @@ class FirestoreManager:
         return [self._normalize_prop_doc(d) for d in active]
 
     def delete_prop_item(self, item_id_or_user: str, item_id: Optional[str] = None) -> bool:
-        target_item_id = item_id if item_id else item_id_or_user
+        """Soft deletes a prop item; enforces ownership when called as `(user_id, item_id)`."""
+        target_item_id = item_id if item_id is not None else item_id_or_user
+        expected_user_id = item_id_or_user if item_id is not None else None
+
         doc_ref = self.db.collection("prop_items").document(target_item_id)
         doc = doc_ref.get()
-        if doc.exists:
-            now_ts = self._now_iso()
-            doc_ref.update({"deleted_at": now_ts})
-            try:
-                assignments = self.db.collection("prop_assignments").where("prop_item_id", "==", target_item_id).stream()
-                for a in assignments:
-                    a.reference.update({"deleted_at": now_ts})
-            except Exception:
-                pass
-            return True
-        return False
+        if not doc.exists:
+            return False
+        d = doc.to_dict()
+        if expected_user_id and d.get("user_id") != expected_user_id:
+            return False
+        if d.get("deleted_at") is not None:
+            return False
+
+        now_ts = self._now_iso()
+        doc_ref.update({"deleted_at": now_ts})
+        try:
+            assignments = self.db.collection("prop_assignments").where("prop_item_id", "==", target_item_id).stream()
+            for a in assignments:
+                a.reference.update({"deleted_at": now_ts})
+        except Exception as err:
+            logger.warning(f"Failed to cascade prop deletion for {target_item_id}: {err}")
+        return True
 
     def delete_all_prop_items(self, user_id: str) -> List[Dict[str, Any]]:
         docs = list(
@@ -976,185 +1007,137 @@ class FirestoreManager:
         display_name: Optional[str] = None,
         photo_url: Optional[str] = None,
         is_bootstrap_admin: bool = False,
+        email_verified: bool = True,
     ) -> Dict[str, Any]:
         """
-        Activates or updates a user upon successful Firebase sign-in.
-        - If user already exists with ID `uid`, updates `last_login_at` and profile info.
-        - If a pending invite doc exists for `email`, migrates it to document ID `uid` with status='approved'.
-        - If is_bootstrap_admin is True, forces role='admin' and status='approved'.
-        - If user is not invited and not bootstrap admin, creates an unapproved / unauthorized user record.
+        Activates or updates a user upon Firebase sign-in.
+        Only promotes records with `status == "pending_invite"` (when email is verified),
+        uses a Firestore transaction when available, and throttles `last_login_at` writes.
         """
         norm_email = (email or "").strip().lower()
-        now_ts = self._now_iso()
+        now_dt = datetime.now(timezone.utc)
+        now_ts = now_dt.isoformat()
         eff_rate = get_daily_exchange_rate(db=self.db)
 
-        # Check existing doc by UID
         user_doc_ref = self.db.collection("users").document(uid)
-        existing_doc = user_doc_ref.get()
 
-        if existing_doc.exists:
-            user_data = existing_doc.to_dict()
-            updates = {
+        def _apply_activation(transaction=None) -> Dict[str, Any]:
+            existing_doc = user_doc_ref.get(transaction=transaction) if transaction is not None else user_doc_ref.get()
+            if existing_doc.exists:
+                user_data = existing_doc.to_dict()
+                updates: Dict[str, Any] = {}
+
+                last_login_raw = user_data.get("last_login_at")
+                should_touch_login = True
+                if isinstance(last_login_raw, str) and last_login_raw:
+                    try:
+                        prev_dt = datetime.fromisoformat(last_login_raw.replace("Z", "+00:00"))
+                        should_touch_login = (now_dt - prev_dt).total_seconds() >= 3600
+                    except ValueError:
+                        should_touch_login = True
+                if should_touch_login:
+                    updates["last_login_at"] = now_ts
+
+                if display_name and not user_data.get("display_name"):
+                    updates["display_name"] = display_name
+                if photo_url and not user_data.get("photo_url"):
+                    updates["photo_url"] = photo_url
+                if is_bootstrap_admin and (user_data.get("role") != "admin" or user_data.get("status") != "approved"):
+                    updates["role"] = "admin"
+                    updates["status"] = "approved"
+                    if not user_data.get("approved_at"):
+                        updates["approved_at"] = now_ts
+                if "total_spend_sgd" not in user_data:
+                    usd = float(user_data.get("total_spend_usd") or 0.0)
+                    updates["total_spend_sgd"] = round_up_cost(usd * eff_rate, 3)
+
+                if updates:
+                    if transaction is not None:
+                        transaction.update(user_doc_ref, updates)
+                    else:
+                        user_doc_ref.update(updates)
+                    user_data.update(updates)
+
+                user_data["total_spend_usd"] = round_up_cost(float(user_data.get("total_spend_usd") or 0.0), 3)
+                user_data["total_spend_sgd"] = round_up_cost(
+                    float(user_data.get("total_spend_sgd") or (user_data["total_spend_usd"] * eff_rate)), 3
+                )
+                return user_data
+
+            # Only match genuine pending_invite docs when email is verified
+            invite_record: Optional[Dict[str, Any]] = None
+            invite_ref = None
+            if email_verified and norm_email:
+                candidate_ref = self.db.collection("users").document(f"invite_{norm_email}")
+                candidate_snap = (
+                    candidate_ref.get(transaction=transaction)
+                    if transaction is not None
+                    else candidate_ref.get()
+                )
+                if candidate_snap.exists:
+                    cand_data = candidate_snap.to_dict()
+                    if cand_data.get("status") == "pending_invite":
+                        invite_record = cand_data
+                        invite_ref = candidate_ref
+
+            role = "admin" if is_bootstrap_admin else (invite_record.get("role", "user") if invite_record else "user")
+            user_status = "approved" if (is_bootstrap_admin or invite_record) else "unauthorized"
+            invited_by = invite_record.get("invited_by") if invite_record else ("system_bootstrap" if is_bootstrap_admin else None)
+            created_at = invite_record.get("created_at") if invite_record else now_ts
+
+            init_usd = round_up_cost(invite_record.get("total_spend_usd", 0.0) if invite_record else 0.0, 3)
+            init_sgd = round_up_cost(
+                invite_record.get("total_spend_sgd", init_usd * eff_rate) if invite_record else (init_usd * eff_rate), 3
+            )
+
+            user_data = {
+                "id": uid,
+                "email": norm_email,
+                "display_name": display_name or (norm_email.split("@")[0] if norm_email else "Studio User"),
+                "photo_url": photo_url,
+                "role": role,
+                "status": user_status,
+                "invited_by": invited_by,
+                "created_at": created_at,
+                "approved_at": now_ts if user_status == "approved" else None,
                 "last_login_at": now_ts,
+                "total_spend_usd": init_usd,
+                "total_spend_sgd": init_sgd,
+                "total_tokens": invite_record.get("total_tokens", 0) if invite_record else 0,
             }
-            if display_name and not user_data.get("display_name"):
-                updates["display_name"] = display_name
-            if photo_url and not user_data.get("photo_url"):
-                updates["photo_url"] = photo_url
-            if is_bootstrap_admin and (user_data.get("role") != "admin" or user_data.get("status") != "approved"):
-                updates["role"] = "admin"
-                updates["status"] = "approved"
-                if not user_data.get("approved_at"):
-                    updates["approved_at"] = now_ts
-            if "total_spend_sgd" not in user_data:
-                usd = float(user_data.get("total_spend_usd") or 0.0)
-                updates["total_spend_sgd"] = round_up_cost(usd * eff_rate, 3)
+            if transaction is not None:
+                if invite_ref is not None:
+                    transaction.delete(invite_ref)
+                transaction.set(user_doc_ref, user_data)
+            else:
+                if invite_ref is not None:
+                    invite_ref.delete()
+                user_doc_ref.set(user_data)
 
-            user_doc_ref.update(updates)
-            user_data.update(updates)
-            user_data["total_spend_usd"] = round_up_cost(float(user_data.get("total_spend_usd") or 0.0), 3)
-            user_data["total_spend_sgd"] = round_up_cost(float(user_data.get("total_spend_sgd") or (user_data["total_spend_usd"] * eff_rate)), 3)
+            logger.info(f"Activated user doc for {norm_email} (uid={uid}, role={role}, status={user_status})")
             return user_data
 
-        # Check if an invite doc exists for this email
-        invite_record = self.get_user_by_email(norm_email)
-        role = "admin" if is_bootstrap_admin else (invite_record.get("role", "user") if invite_record else "user")
-        status = "approved" if (is_bootstrap_admin or invite_record) else "unauthorized"
-        invited_by = invite_record.get("invited_by") if invite_record else ("system_bootstrap" if is_bootstrap_admin else None)
-        created_at = invite_record.get("created_at") if invite_record else now_ts
-
-        # Remove old invite doc if it had an invite_id key
-        if invite_record and invite_record.get("id") and invite_record["id"] != uid:
-            try:
-                self.db.collection("users").document(invite_record["id"]).delete()
-            except Exception as err:
-                logger.warning(f"Could not delete old invite doc {invite_record['id']}: {err}")
-
-        init_usd = round_up_cost(invite_record.get("total_spend_usd", 0.0) if invite_record else 0.0, 3)
-        init_sgd = round_up_cost(invite_record.get("total_spend_sgd", init_usd * eff_rate) if invite_record else (init_usd * eff_rate), 3)
-
-        user_data = {
-            "id": uid,
-            "email": norm_email,
-            "display_name": display_name or norm_email.split("@")[0] if norm_email else "Studio User",
-            "photo_url": photo_url,
-            "role": role,
-            "status": status,
-            "invited_by": invited_by,
-            "created_at": created_at,
-            "approved_at": now_ts if status == "approved" else None,
-            "last_login_at": now_ts,
-            "total_spend_usd": init_usd,
-            "total_spend_sgd": init_sgd,
-            "total_tokens": invite_record.get("total_tokens", 0) if invite_record else 0,
-        }
-        user_doc_ref.set(user_data)
-        logger.info(f"Activated user doc for {norm_email} (uid={uid}, role={role}, status={status})")
-        return user_data
+        if hasattr(self.db, "transaction"):
+            tx = self.db.transaction()
+            return firestore.transactional(lambda t: _apply_activation(t))(tx)
+        return _apply_activation(None)
 
     def list_users(self, limit: int = 100) -> List[Dict[str, Any]]:
         """
-        List all registered and invited users, dynamically aggregating real-time spend
-        across generations, wardrobe items, and moodboard analysis in both USD and SGD
-        (rounded up to 3 decimals).
+        Lists registered and invited users using stored spend counters.
+        Ordered newest-first by `created_at`.
         """
         docs = list(self.db.collection("users").order_by("created_at", direction="DESCENDING").limit(limit).stream())
         users_list = [d.to_dict() for d in docs]
-
         eff_rate = get_daily_exchange_rate(db=self.db)
 
-        # Aggregate generations compute spend by user_id
-        spend_usd_by_uid: Dict[str, float] = {}
-        spend_sgd_by_uid: Dict[str, float] = {}
-        tokens_by_uid: Dict[str, int] = {}
-
-        try:
-            for g_doc in self.db.collection("generations").stream():
-                g_dict = g_doc.to_dict()
-                u_id = g_dict.get("user_id")
-                if not u_id:
-                    continue
-                c_usd = float(g_dict.get("cost_usd") or 0.0)
-                c_sgd = float(g_dict.get("cost_sgd") or (c_usd * eff_rate))
-                t_toks = int(g_dict.get("tokens") or 0)
-                if c_usd > 0:
-                    spend_usd_by_uid[u_id] = spend_usd_by_uid.get(u_id, 0.0) + c_usd
-                if c_sgd > 0:
-                    spend_sgd_by_uid[u_id] = spend_sgd_by_uid.get(u_id, 0.0) + c_sgd
-                if t_toks > 0:
-                    tokens_by_uid[u_id] = tokens_by_uid.get(u_id, 0) + t_toks
-        except Exception as err:
-            logger.debug(f"Generation spend aggregation note: {err}")
-
-        # Aggregate wardrobe items
-        try:
-            for w_doc in self.db.collection("wardrobe_items").stream():
-                w_dict = w_doc.to_dict()
-                u_id = w_dict.get("user_id")
-                if not u_id or w_dict.get("deleted_at") is not None:
-                    continue
-                c_usd = float(w_dict.get("cost_usd") or 0.0)
-                c_sgd = float(w_dict.get("cost_sgd") or (c_usd * eff_rate))
-                t_toks = int(w_dict.get("tokens") or 0)
-                if c_usd > 0:
-                    spend_usd_by_uid[u_id] = spend_usd_by_uid.get(u_id, 0.0) + c_usd
-                if c_sgd > 0:
-                    spend_sgd_by_uid[u_id] = spend_sgd_by_uid.get(u_id, 0.0) + c_sgd
-                if t_toks > 0:
-                    tokens_by_uid[u_id] = tokens_by_uid.get(u_id, 0) + t_toks
-        except Exception as err:
-            logger.debug(f"Wardrobe spend aggregation note: {err}")
-
-        # Aggregate prop items
-        try:
-            for p_doc in self.db.collection("prop_items").stream():
-                p_dict = p_doc.to_dict()
-                u_id = p_dict.get("user_id")
-                if not u_id or p_dict.get("deleted_at") is not None:
-                    continue
-                c_usd = float(p_dict.get("cost_usd") or 0.0)
-                c_sgd = float(p_dict.get("cost_sgd") or (c_usd * eff_rate))
-                t_toks = int(p_dict.get("tokens") or 0)
-                if c_usd > 0:
-                    spend_usd_by_uid[u_id] = spend_usd_by_uid.get(u_id, 0.0) + c_usd
-                if c_sgd > 0:
-                    spend_sgd_by_uid[u_id] = spend_sgd_by_uid.get(u_id, 0.0) + c_sgd
-                if t_toks > 0:
-                    tokens_by_uid[u_id] = tokens_by_uid.get(u_id, 0) + t_toks
-        except Exception as err:
-            logger.debug(f"Prop spend aggregation note: {err}")
-
-        # Update each user with accurate, ceiling-rounded spend
         for u in users_list:
-            keys = {u.get("id"), u.get("uid"), u.get("email")}
-            keys.discard(None)
-
-            computed_usd = sum(spend_usd_by_uid.get(k, 0.0) for k in keys)
-            computed_sgd = sum(spend_sgd_by_uid.get(k, 0.0) for k in keys)
-            computed_toks = sum(tokens_by_uid.get(k, 0) for k in keys)
-
-            stored_usd = float(u.get("total_spend_usd") or 0.0)
-            stored_sgd = float(u.get("total_spend_sgd") or (stored_usd * eff_rate))
-            stored_toks = int(u.get("total_tokens") or 0)
-
-            final_usd = round_up_cost(max(stored_usd, computed_usd), 3)
-            final_sgd = round_up_cost(max(stored_sgd, computed_sgd, final_usd * eff_rate), 3)
-            final_toks = max(stored_toks, computed_toks)
-
-            u["total_spend_usd"] = final_usd
-            u["total_spend_sgd"] = final_sgd
-            u["total_tokens"] = final_toks
-
-            # If Firestore doc had lower/missing spend, update it
-            if u.get("id") and (final_usd > stored_usd or "total_spend_sgd" not in u):
-                try:
-                    self.db.collection("users").document(u["id"]).update({
-                        "total_spend_usd": final_usd,
-                        "total_spend_sgd": final_sgd,
-                        "total_tokens": final_toks,
-                    })
-                except Exception:
-                    pass
+            stored_usd = round_up_cost(float(u.get("total_spend_usd") or 0.0), 3)
+            raw_sgd = u.get("total_spend_sgd")
+            stored_sgd = round_up_cost(float(raw_sgd if raw_sgd is not None else (stored_usd * eff_rate)), 3)
+            u["total_spend_usd"] = stored_usd
+            u["total_spend_sgd"] = max(stored_sgd, round_up_cost(stored_usd * eff_rate, 3)) if stored_usd > 0 else stored_sgd
+            u["total_tokens"] = int(u.get("total_tokens") or 0)
 
         return users_list
 
@@ -1193,6 +1176,20 @@ class FirestoreManager:
             return True
         return False
 
+    def get_user_daily_spend_usd(self, user_id: str, date_str: Optional[str] = None) -> float:
+        """Returns accumulated USD spend for a user on the given UTC date."""
+        if not user_id or user_id in ("anonymous", "public_anonymous"):
+            return 0.0
+        day_key = date_str or get_today_iso_date()
+        doc_id = f"{user_id}_{day_key}"
+        try:
+            doc = self.db.collection("usage_daily").document(doc_id).get()
+            if doc.exists:
+                return float((doc.to_dict() or {}).get("spend_usd") or 0.0)
+        except Exception as err:
+            logger.warning(f"Failed to read daily spend for user {user_id}: {err}")
+        return 0.0
+
     def add_user_spend(
         self,
         user_id: str,
@@ -1201,7 +1198,7 @@ class FirestoreManager:
         tokens: int = 0,
     ) -> None:
         """
-        Increment cumulative spend (USD and SGD, ceil rounded to 3 decimals) and tokens for a user.
+        Increment cumulative spend (USD and SGD, ceil rounded to 3 decimals), daily spend, and tokens for a user.
         """
         if not user_id or user_id in ("anonymous", "public_anonymous"):
             return
@@ -1214,6 +1211,21 @@ class FirestoreManager:
             return
 
         try:
+            day_key = get_today_iso_date()
+            daily_id = f"{user_id}_{day_key}"
+            self.db.collection("usage_daily").document(daily_id).set(
+                {
+                    "id": daily_id,
+                    "user_id": user_id,
+                    "date": day_key,
+                    "spend_usd": Increment(c_usd),
+                    "spend_sgd": Increment(c_sgd),
+                    "tokens": Increment(tokens),
+                    "updated_at": self._now_iso(),
+                },
+                merge=True,
+            )
+
             doc_ref = self.db.collection("users").document(user_id)
             if doc_ref.get().exists:
                 doc_ref.update({
@@ -1244,11 +1256,17 @@ class FirestoreManager:
         summary = {}
         for coll_name in ALLOWED_COLLECTIONS:
             try:
-                docs = list(self.db.collection(coll_name).stream())
-                sample_fields = list(docs[0].to_dict().keys()) if docs else []
+                col_ref = self.db.collection(coll_name)
+                sample_docs = list(col_ref.limit(1).stream())
+                sample_fields = list(sample_docs[0].to_dict().keys()) if sample_docs else []
+                if hasattr(col_ref, "count"):
+                    agg_result = col_ref.count().get()
+                    row_count = int(agg_result[0][0].value) if agg_result and agg_result[0] else 0
+                else:
+                    row_count = sum(1 for _ in col_ref.stream())
                 summary[coll_name] = {
                     "table_name": coll_name,
-                    "row_count": len(docs),
+                    "row_count": row_count,
                     "columns": sample_fields,
                 }
             except Exception as err:

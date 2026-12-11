@@ -1,18 +1,20 @@
-from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends
+"""Canvas Studio targeted inpainting API route."""
 
+from typing import Optional
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+
+from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.config import get_settings
-from app.auth.firebase_auth import get_current_user
-from app.schemas.domain import InpaintResponse
-from app.utils.error_handler import parse_and_raise_http_error
 from app.dependencies import get_generation_service
+from app.schemas.domain import InpaintResponse
 from app.services.generation_service import GenerationService
+from app.utils.error_handler import parse_and_raise_http_error
+from app.utils.upload_utils import ALLOWED_IMAGE_MIMES, read_validated_upload
 
 router = APIRouter(prefix="/api", tags=["inpaint"])
-ALLOWED_MIME_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 
-@router.post("/inpaint", response_model=InpaintResponse)
+@router.post("/inpaint", response_model=InpaintResponse, dependencies=[Depends(check_daily_spend_cap)])
 def inpaint_image(
     image: UploadFile = File(...),
     mask: UploadFile = File(...),
@@ -21,34 +23,24 @@ def inpaint_image(
     negative_prompt: Optional[str] = Form(None),
     seed: Optional[int] = Form(None),
     aspect_ratio: Optional[str] = Form(None),
+    imagen_model: Optional[str] = Form(None),
     user: dict = Depends(get_current_user),
     generation_service: GenerationService = Depends(get_generation_service),
 ):
     """
-    Canvas Studio: Targeted inpainting using a source image, black & white mask, and natural language prompt synchronously.
+    Canvas Studio: Targeted inpainting using a source image, black & white mask, and natural language prompt.
     """
     settings = get_settings()
+    eff_imagen_model = imagen_model or settings.IMAGEN_MODEL
     if not prompt or not prompt.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Inpaint prompt cannot be empty. Please describe the desired change.",
         )
 
-    if image.content_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{image.content_type}' for source image. Allowed formats: PNG, JPEG, WebP.",
-        )
-
-    if mask.content_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{mask.content_type}' for mask. Allowed formats: PNG, JPEG, WebP.",
-        )
-
     try:
-        image_bytes = image.file.read()
-        mask_bytes = mask.file.read()
+        image_bytes, _, _ = read_validated_upload(image, allowed_mimes=ALLOWED_IMAGE_MIMES)
+        mask_bytes, _, _ = read_validated_upload(mask, allowed_mimes=ALLOWED_IMAGE_MIMES)
 
         result = generation_service.inpaint_region(
             parent_id=generation_id or "",
@@ -58,8 +50,11 @@ def inpaint_image(
             negative_prompt=negative_prompt,
             seed=seed,
             aspect_ratio=aspect_ratio,
+            imagen_model=eff_imagen_model,
             user_id=user["uid"],
         )
         return InpaintResponse(**result)
+    except HTTPException:
+        raise
     except Exception as exc:
-        parse_and_raise_http_error(exc, model_name=settings.INPAINT_MODEL, context="Canvas Studio Inpainting")
+        parse_and_raise_http_error(exc, model_name=eff_imagen_model, context="Canvas Studio Inpainting")

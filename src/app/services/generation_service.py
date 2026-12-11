@@ -1,48 +1,46 @@
+"""Synchronous generation orchestration service for baselines, fine-tuning, refinement, inpainting, and asset composition."""
+
 import os
 import io
 import uuid
 import base64
 import random
-import hashlib
-import time
 import concurrent.futures
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Union
 from PIL import Image
 from google import genai
 
-from app.db.database import FirestoreManager, DatabaseManager
+from app.db.database import FirestoreManager
 from app.services.storage_service import StorageService
-from app.services.image_generator import ImageGenerator
+from app.services.image_generator import ImageGenerator, ImageGenerationResult
 from app.services.prompt_compiler import (
     PromptCompiler,
     compile_prompt,
     compile_delta_prompt,
     get_modified_categories,
-    extract_category_labels,
 )
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
 from app.utils.image_utils import (
-    ASPECT_RATIO_RESOLUTIONS,
     analyze_mask_bytes,
-    detect_closest_aspect_ratio,
     conform_uploaded_image,
-    normalize_interaction_aspect_ratio,
-    to_interaction_image_input,
     standardize_image_to_srgb,
 )
 from app.utils.prompt_loader import (
     DEFAULT_NEGATIVE_PROMPT,
     COMPOSITION_NEGATIVE_PROMPT,
     PROGRESSIVE_REFINEMENT_ANCHOR,
-    WARDROBE_COMPOSITION_SYSTEM_PROMPT,
     WARDROBE_COMPOSITION_TEMPLATE,
-    PROP_COMPOSITION_SYSTEM_PROMPT,
     PROP_COMPOSITION_TEMPLATE,
     sanitize_prompt_for_safety,
 )
+
+if TYPE_CHECKING:
+    from app.services.prop_service import PropService
+    from app.services.vision_service import VisionService
+    from app.services.wardrobe_service import WardrobeService
 
 logger = get_logger("generation_service")
 
@@ -62,12 +60,11 @@ class GenerationService:
         api_key: str = "",
         storage_dir: Optional[str] = "./storage",
         storage_service: Optional[StorageService] = None,
-        model_name: str = "gemini-3-pro-image",
-        inpaint_model_name: str = "gemini-3-pro-image",
+        model_name: str = "gemini-nano-banana-3",
         audit_path: Optional[Path] = None,
-        wardrobe_service: Optional[Any] = None,
-        prop_service: Optional[Any] = None,
-        vision_service: Optional[Any] = None,
+        wardrobe_service: Optional["WardrobeService"] = None,
+        prop_service: Optional["PropService"] = None,
+        vision_service: Optional["VisionService"] = None,
         client: Optional[genai.Client] = None,
         image_generator: Optional[ImageGenerator] = None,
         telemetry: Optional[TelemetryLogger] = None,
@@ -78,7 +75,6 @@ class GenerationService:
         self.storage_dir = storage_dir or "./storage"
         self.storage_service = storage_service or StorageService(storage_dir=self.storage_dir, environment="local")
         self.model_name = model_name
-        self.inpaint_model_name = inpaint_model_name
         self.wardrobe_service = wardrobe_service
         self.prop_service = prop_service
         self.vision_service = vision_service
@@ -93,15 +89,11 @@ class GenerationService:
             telemetry=self.telemetry,
         )
 
-    @property
-    def _last_call_metrics(self) -> Dict[str, Any]:
-        return self.image_generator.last_call_metrics
+    def _assert_owner(self, record: Optional[Dict[str, object]], user_id: str, label: str = "resource") -> None:
+        if record and record.get("user_id") and user_id and record.get("user_id") != user_id:
+            raise PermissionError(f"Not authorized to access {label}.")
 
-    @_last_call_metrics.setter
-    def _last_call_metrics(self, val: Dict[str, Any]) -> None:
-        self.image_generator.last_call_metrics = val
-
-    def _audit(self, event_type: str, request_id: str, **kwargs) -> None:
+    def _audit(self, event_type: str, request_id: str, **kwargs: object) -> None:
         try:
             self.telemetry.record_event(
                 event=event_type,
@@ -111,6 +103,101 @@ class GenerationService:
             )
         except Exception as e:
             logger.warning(f"Could not record generation telemetry: {e}")
+
+    @staticmethod
+    def _normalize_assignments(assignments: List[object]) -> List[Dict[str, object]]:
+        """Converts assignment Pydantic models or dicts into plain dictionaries."""
+        normalized: List[Dict[str, object]] = []
+        for asgn in assignments:
+            if hasattr(asgn, "model_dump"):
+                normalized.append(asgn.model_dump())
+            elif hasattr(asgn, "dict"):
+                normalized.append(asgn.dict())
+            elif isinstance(asgn, dict):
+                normalized.append(dict(asgn))
+            else:
+                normalized.append(dict(getattr(asgn, "__dict__", {})))
+        return normalized
+
+    @staticmethod
+    def _extract_grounding_usage(grounded_data: Dict[str, object]) -> tuple[float, int]:
+        """Extracts cost_usd and total token count from grounding pre-pass output."""
+        grounding_cost = float(grounded_data.get("cost_usd") or 0.0)
+        grounding_toks_raw = grounded_data.get("tokens")
+        grounding_tokens = int(
+            grounding_toks_raw.get("total_token_count", 0)
+            if isinstance(grounding_toks_raw, dict)
+            else (grounding_toks_raw or 0)
+        )
+        return grounding_cost, grounding_tokens
+
+    @staticmethod
+    def _accumulate_lineage_cost(
+        metrics: Optional[Dict[str, object]],
+        parent_gen: Optional[Dict[str, object]],
+        aux_cost: float = 0.0,
+        aux_tokens: int = 0,
+        extra_breakdown: Optional[Dict[str, object]] = None,
+        image_cost_key: str = "direct_image_cost_usd",
+        image_tokens_key: str = "direct_image_tokens",
+        include_turn_totals: bool = False,
+        round_turn_cost: bool = False,
+    ) -> tuple[float, int, float, int, Dict[str, object]]:
+        """Computes turn and cumulative lineage cost/token totals and breakdown metadata."""
+        eff_metrics = metrics or {}
+        image_call_cost = float(eff_metrics.get("cost_usd", 0.0))
+        image_call_tokens = int(eff_metrics.get("total_token_count", 0))
+
+        if aux_cost or round_turn_cost:
+            turn_cost = round(image_call_cost + aux_cost, 6)
+        else:
+            turn_cost = image_call_cost
+        turn_tokens = image_call_tokens + aux_tokens
+
+        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0)) if parent_gen else 0.0
+        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0)) if parent_gen else 0
+        acc_cost = round(parent_acc_cost + turn_cost, 6)
+        acc_tokens = parent_acc_tokens + turn_tokens
+
+        cost_breakdown: Dict[str, object] = {
+            image_cost_key: image_call_cost,
+            image_tokens_key: image_call_tokens,
+        }
+        if extra_breakdown:
+            cost_breakdown.update(extra_breakdown)
+        if include_turn_totals:
+            cost_breakdown["turn_cost_usd"] = turn_cost
+            cost_breakdown["turn_tokens"] = turn_tokens
+        cost_breakdown.update({
+            "parent_accumulated_cost_usd": parent_acc_cost,
+            "parent_accumulated_tokens": parent_acc_tokens,
+            "accumulated_cost_usd": acc_cost,
+            "accumulated_tokens": acc_tokens,
+            "call_metrics": eff_metrics.get("cost_breakdown", {}),
+        })
+        return turn_cost, turn_tokens, acc_cost, acc_tokens, cost_breakdown
+
+    def _resolve_dual_reference(
+        self,
+        parent_gen: Dict[str, object],
+        context_label: str = "chromatic grounding",
+    ) -> tuple[int, Optional[Dict[str, object]], bool, Optional[bytes]]:
+        """Traces lineage and loads root baseline bytes when dual-reference grounding applies."""
+        lineage_depth, root_gen = self._trace_lineage(parent_gen)
+        is_dual_ref = bool(
+            lineage_depth >= 1
+            and root_gen
+            and root_gen.get("master_image_path")
+            and root_gen.get("id") != parent_gen.get("id")
+        )
+        root_image_bytes: Optional[bytes] = None
+        if is_dual_ref and root_gen is not None:
+            try:
+                root_image_bytes = self._load_image_bytes(str(root_gen["master_image_path"]))
+            except Exception as e:
+                logger.warning(f"Could not load root image bytes for {context_label}: {e}")
+                is_dual_ref = False
+        return lineage_depth, root_gen, is_dual_ref, root_image_bytes
 
     def _save_generation_image(
         self, user_id: str, filename: str, image_bytes: bytes, aspect_ratio: str
@@ -135,7 +222,7 @@ class GenerationService:
     def _load_image_bytes(self, image_path: str) -> bytes:
         return self.storage_service.download_bytes(image_path)
 
-    def _trace_lineage(self, parent_gen: Dict[str, Any]) -> tuple[int, Optional[Dict[str, Any]]]:
+    def _trace_lineage(self, parent_gen: Dict[str, object]) -> tuple[int, Optional[Dict[str, object]]]:
         """
         Traces the ancestry chain of a generation up to the root baseline.
         Returns (lineage_depth, root_generation).
@@ -164,9 +251,10 @@ class GenerationService:
         reference_image_path: Optional[str] = None,
         model_name: Optional[str] = None,
         temperature: Optional[float] = None,
-    ) -> bytes:
+        append_suffix: bool = True,
+    ) -> ImageGenerationResult:
         refs = [reference_image_bytes] if reference_image_bytes else None
-        return self.image_generator.generate(
+        return self.image_generator.generate_with_metrics(
             prompt=prompt,
             aspect_ratio=aspect_ratio,
             model=model_name or self.model_name,
@@ -176,26 +264,31 @@ class GenerationService:
             temperature=temperature,
             image_size="4K",
             audit_request_id=audit_request_id,
+            append_suffix=append_suffix,
         )
 
     def _call_multi_image_model(
         self,
-        contents: List[Any],
+        contents: List[object],
         seed: Optional[int] = None,
         aspect_ratio: str = "2:3",
         negative_prompt: str = "",
         audit_request_id: Optional[str] = None,
         model_name: Optional[str] = None,
         temperature: Optional[float] = None,
-    ) -> bytes:
+        append_suffix: bool = True,
+    ) -> ImageGenerationResult:
         text_prompts: List[str] = []
-        image_refs: List[Any] = []
+        image_refs: List[Union[bytes, Dict[str, str]]] = []
 
         for item in contents:
             if isinstance(item, str):
                 text_prompts.append(item)
             elif isinstance(item, bytes):
                 image_refs.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                if item.get("text"):
+                    text_prompts.append(str(item["text"]))
             elif isinstance(item, dict) and item.get("type") == "image":
                 image_refs.append(item)
             elif hasattr(item, "inline_data") and getattr(item, "inline_data", None):
@@ -209,7 +302,7 @@ class GenerationService:
 
         combined_prompt = " ".join(text_prompts).strip()
 
-        return self.image_generator.generate(
+        return self.image_generator.generate_with_metrics(
             prompt=combined_prompt,
             aspect_ratio=aspect_ratio,
             model=model_name or self.model_name,
@@ -219,12 +312,13 @@ class GenerationService:
             temperature=temperature,
             image_size="4K",
             audit_request_id=audit_request_id,
+            append_suffix=append_suffix,
         )
 
     def generate_single_baseline(
         self,
         moodboard_id: Optional[str],
-        state_dict: Dict[str, Any],
+        state_dict: Dict[str, object],
         positive_prompt: str,
         negative_prompt: str,
         seed: int,
@@ -232,7 +326,7 @@ class GenerationService:
         imagen_model: Optional[str] = None,
         temperature: Optional[float] = 1.0,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Generates and persists a single baseline image candidate synchronously.
         """
@@ -245,7 +339,7 @@ class GenerationService:
         state_payload = dict(state_dict) if isinstance(state_dict, dict) else {}
         state_payload["imagen_model"] = active_model
 
-        image_bytes = self._call_image_model(
+        gen_result = self._call_image_model(
             prompt=positive_prompt,
             aspect_ratio=aspect_ratio,
             model_name=active_model,
@@ -254,11 +348,12 @@ class GenerationService:
             temperature=temperature,
             audit_request_id=req_id,
         )
+        image_bytes = gen_result.image_bytes
 
         filename = f"{gen_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes, aspect_ratio)
 
-        metrics = self.image_generator.last_call_metrics
+        metrics = gen_result.metrics or {}
         call_cost = float(metrics.get("cost_usd", 0.0))
         call_tokens = int(metrics.get("total_token_count", 0))
 
@@ -329,13 +424,13 @@ class GenerationService:
     def generate_4_baselines(
         self,
         moodboard_id: Optional[str],
-        state: Union[Dict[str, Any], Any],
+        state: Union[Dict[str, object], object],
         aspect_ratio: str = "2:3",
         prompt_override: Optional[str] = None,
         imagen_model: Optional[str] = None,
         temperature: Optional[float] = 1.0,
         user_id: str = "local_dev_user",
-    ) -> List[Dict[str, Any]]:
+    ) -> List[Dict[str, object]]:
         """
         Executes 4 baseline candidate generations with distinct randomized seeds.
         """
@@ -355,7 +450,7 @@ class GenerationService:
             seeds.append(random.randint(100000, 9999999))
             seeds = list(set(seeds))[:4]
 
-        def _generate(s: int) -> Dict[str, Any]:
+        def _generate(s: int) -> Dict[str, object]:
             return self.generate_single_baseline(
                 moodboard_id=moodboard_id,
                 state_dict=state_dict,
@@ -374,7 +469,7 @@ class GenerationService:
 
         return results
 
-    def generate_baselines(self, *args, **kwargs):
+    def generate_baselines(self, *args: object, **kwargs: object) -> List[Dict[str, object]]:
         """Convenience alias for generate_4_baselines."""
         return self.generate_4_baselines(*args, **kwargs)
 
@@ -384,7 +479,7 @@ class GenerationService:
         filename: Optional[str] = None,
         custom_aspect_ratio: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Ingests a user-provided image directly as a baseline generation record.
         Conforms image to target aspect ratio and 4K bounds via Pillow,
@@ -407,7 +502,7 @@ class GenerationService:
         scene_prose = ""
         if self.wardrobe_service is not None:
             try:
-                scene_prose = self.wardrobe_service.generate_photo_scene_description(conformed_bytes)
+                scene_prose = self.wardrobe_service.generate_photo_scene_description(conformed_bytes, user_id=user_id)
                 if scene_prose:
                     scene_prose = self._sanitize_prompt_for_safety(scene_prose)
             except Exception as e:
@@ -456,11 +551,11 @@ class GenerationService:
     def fine_tune_generation(
         self,
         parent_id: str,
-        state: Optional[Union[Dict[str, Any], Any]] = None,
+        state: Optional[Union[Dict[str, object], object]] = None,
         narrative: Optional[str] = None,
-        categories: Optional[Dict[str, Any]] = None,
+        categories: Optional[Dict[str, object]] = None,
         baseline_narrative: Optional[str] = None,
-        baseline_categories: Optional[Dict[str, Any]] = None,
+        baseline_categories: Optional[Dict[str, object]] = None,
         locked_categories: Optional[List[str]] = None,
         prompt_override: Optional[str] = None,
         seed: int = 4289102,
@@ -469,7 +564,7 @@ class GenerationService:
         negative_prompt: Optional[str] = None,
         imagen_model: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Seed-locked multimodal fine-tuning generation using delta prompt instructions.
         """
@@ -479,6 +574,7 @@ class GenerationService:
         child_id = f"gen_child_{uuid.uuid4().hex[:8]}"
 
         parent_gen = self.db.get_generation(parent_id) if parent_id else None
+        self._assert_owner(parent_gen, user_id, "generation")
         parent_image_bytes = None
 
         if parent_gen and use_image_reference:
@@ -503,7 +599,7 @@ class GenerationService:
 
         eff_neg_prompt = negative_prompt or DEFAULT_NEGATIVE_PROMPT
 
-        image_bytes = self._call_image_model(
+        gen_result = self._call_image_model(
             prompt=delta_prompt,
             aspect_ratio=aspect_ratio,
             model_name=active_model,
@@ -512,29 +608,15 @@ class GenerationService:
             negative_prompt=eff_neg_prompt,
             audit_request_id=req_id,
         )
+        image_bytes = gen_result.image_bytes
 
         filename = f"{child_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes, aspect_ratio)
 
-        metrics = self.image_generator.last_call_metrics
-        call_cost = float(metrics.get("cost_usd", 0.0))
-        call_tokens = int(metrics.get("total_token_count", 0))
-
-        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0)) if parent_gen else 0.0
-        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0)) if parent_gen else 0
-
-        acc_cost = round(parent_acc_cost + call_cost, 6)
-        acc_tokens = parent_acc_tokens + call_tokens
-
-        cost_breakdown = {
-            "direct_image_cost_usd": call_cost,
-            "direct_image_tokens": call_tokens,
-            "parent_accumulated_cost_usd": parent_acc_cost,
-            "parent_accumulated_tokens": parent_acc_tokens,
-            "accumulated_cost_usd": acc_cost,
-            "accumulated_tokens": acc_tokens,
-            "call_metrics": metrics.get("cost_breakdown", {}),
-        }
+        call_cost, call_tokens, acc_cost, acc_tokens, cost_breakdown = self._accumulate_lineage_cost(
+            gen_result.metrics,
+            parent_gen,
+        )
 
         schema_payload = state if isinstance(state, dict) else {
             "narrative": eff_narr,
@@ -595,9 +677,9 @@ class GenerationService:
         perspective_mode: Optional[str] = "auto_align",
         depth_of_field: Optional[str] = "natural",
         lighting_mode: Optional[str] = "harmonize_ambient",
-        spatial_staging: Optional[Dict[str, Any]] = None,
+        spatial_staging: Optional[Dict[str, object]] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Conversational iterative refinement turn using parent reference image.
         Supports multimodal background replacement with two-pass 3D spatial vision analysis,
@@ -611,36 +693,29 @@ class GenerationService:
         parent_gen = self.db.get_generation(parent_id)
         if not parent_gen:
             raise ValueError(f"Parent generation '{parent_id}' not found")
+        self._assert_owner(parent_gen, user_id, "generation")
 
         parent_path = parent_gen.get("master_image_path")
         parent_bytes = self._load_image_bytes(parent_path)
 
         eff_neg_prompt = negative_prompt or parent_gen.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT
 
-        lineage_depth, root_gen = self._trace_lineage(parent_gen)
-        root_image_bytes = None
-        if root_gen and root_gen.get("master_image_path"):
-            try:
-                root_image_bytes = self._load_image_bytes(root_gen["master_image_path"])
-            except Exception as e:
-                logger.warning(f"Could not load root image bytes for refinement chromatic grounding: {e}")
-
-        is_dual_ref = bool(
-            lineage_depth >= 1
-            and root_image_bytes
-            and (root_gen.get("id") != parent_gen.get("id") if (root_gen and parent_gen) else True)
+        lineage_depth, _root_gen, is_dual_ref, root_image_bytes = self._resolve_dual_reference(
+            parent_gen,
+            context_label="refinement chromatic grounding",
         )
 
         # Check for Background Reference Attachment
         bg_bytes = None
         bg_ref_record = None
         if background_reference_id:
-            try:
-                bg_ref_record = self.db.get_background_reference(background_reference_id)
-                if bg_ref_record and bg_ref_record.get("image_path"):
-                    bg_bytes = self._load_image_bytes(bg_ref_record["image_path"])
-            except Exception as e:
-                logger.warning(f"Could not load background reference image bytes: {e}")
+            bg_ref_record = self.db.get_background_reference(background_reference_id)
+            if not bg_ref_record or not bg_ref_record.get("image_path"):
+                raise ValueError(f"Background reference '{background_reference_id}' not found.")
+            self._assert_owner(bg_ref_record, user_id, "background reference")
+            bg_bytes = self._load_image_bytes(bg_ref_record["image_path"])
+            if not bg_bytes:
+                raise ValueError(f"Background reference '{background_reference_id}' image data is missing.")
 
         vision_cost = 0.0
         vision_tokens = 0
@@ -713,7 +788,7 @@ class GenerationService:
                 vision_tokens=vision_tokens,
             )
 
-            image_bytes = self._call_multi_image_model(
+            gen_result = self._call_multi_image_model(
                 contents=all_refs + [full_refine_prompt],
                 aspect_ratio=aspect_ratio,
                 model_name=active_model,
@@ -739,7 +814,7 @@ class GenerationService:
             )
 
             all_refs = [root_image_bytes, parent_bytes]
-            image_bytes = self._call_multi_image_model(
+            gen_result = self._call_multi_image_model(
                 contents=all_refs + [full_refine_prompt],
                 aspect_ratio=aspect_ratio,
                 model_name=active_model,
@@ -762,7 +837,7 @@ class GenerationService:
                 seed=seed,
             )
 
-            image_bytes = self._call_image_model(
+            gen_result = self._call_image_model(
                 prompt=full_refine_prompt,
                 aspect_ratio=aspect_ratio,
                 model_name=active_model,
@@ -772,32 +847,22 @@ class GenerationService:
                 audit_request_id=req_id,
             )
 
+        image_bytes = gen_result.image_bytes
         filename = f"{child_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes, aspect_ratio)
 
-        metrics = self.image_generator.last_call_metrics
-        image_call_cost = float(metrics.get("cost_usd", 0.0))
-        image_call_tokens = int(metrics.get("total_token_count", 0))
-
-        call_cost = round(image_call_cost + vision_cost, 6)
-        call_tokens = image_call_tokens + vision_tokens
-
-        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0))
-        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0))
-        acc_cost = round(parent_acc_cost + call_cost, 6)
-        acc_tokens = parent_acc_tokens + call_tokens
-
-        cost_breakdown = {
-            "direct_image_cost_usd": image_call_cost,
-            "direct_image_tokens": image_call_tokens,
-            "vision_spatial_cost_usd": vision_cost,
-            "vision_spatial_tokens": vision_tokens,
-            "parent_accumulated_cost_usd": parent_acc_cost,
-            "parent_accumulated_tokens": parent_acc_tokens,
-            "accumulated_cost_usd": acc_cost,
-            "accumulated_tokens": acc_tokens,
-            "call_metrics": metrics.get("cost_breakdown", {}),
-        }
+        call_cost, call_tokens, acc_cost, acc_tokens, cost_breakdown = self._accumulate_lineage_cost(
+            gen_result.metrics,
+            parent_gen,
+            aux_cost=vision_cost,
+            aux_tokens=vision_tokens,
+            extra_breakdown={
+                "vision_spatial_cost_usd": vision_cost,
+                "vision_spatial_tokens": vision_tokens,
+            },
+            round_turn_cost=True,
+        )
+        image_call_cost = float(cost_breakdown["direct_image_cost_usd"])
 
         bg_meta = None
         if background_reference_id:
@@ -885,16 +950,19 @@ class GenerationService:
         negative_prompt: Optional[str] = None,
         seed: Optional[int] = None,
         aspect_ratio: Optional[str] = None,
+        imagen_model: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Targeted inpainting using black & white mask and spatial prompt context with 4K output.
         """
+        active_model = imagen_model or self.model_name
         req_id = f"inpaint_{uuid.uuid4().hex[:8]}"
         created_at = datetime.now(timezone.utc).isoformat()
         child_id = f"gen_inpaint_{uuid.uuid4().hex[:8]}"
 
         parent_gen = self.db.get_generation(parent_id) if parent_id else None
+        self._assert_owner(parent_gen, user_id, "generation")
         eff_seed = seed or (parent_gen.get("seed") if parent_gen else random.randint(100000, 999999))
         eff_aspect = aspect_ratio or (parent_gen.get("aspect_ratio") if parent_gen else "2:3")
         eff_neg_prompt = negative_prompt or (parent_gen.get("negative_prompt") if parent_gen else DEFAULT_NEGATIVE_PROMPT)
@@ -918,14 +986,16 @@ class GenerationService:
             source_image={"width": mask_stats.get("width", 0), "height": mask_stats.get("height", 0)},
         )
 
-        image_bytes_out = self._call_multi_image_model(
+        gen_result = self._call_multi_image_model(
             contents=[image_bytes, mask_bytes, spatial_prompt],
             aspect_ratio=eff_aspect,
-            model_name=self.inpaint_model_name,
+            model_name=active_model,
             seed=eff_seed,
             negative_prompt=eff_neg_prompt,
             audit_request_id=req_id,
+            append_suffix=False,
         )
+        image_bytes_out = gen_result.image_bytes
 
         filename = f"{child_id}_master.png"
         mask_filename = f"{child_id}_mask.png"
@@ -933,24 +1003,10 @@ class GenerationService:
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes_out, eff_aspect)
         mask_path, _, _ = self._save_generation_image(user_id, mask_filename, mask_bytes, eff_aspect)
 
-        metrics = self.image_generator.last_call_metrics
-        call_cost = float(metrics.get("cost_usd", 0.0))
-        call_tokens = int(metrics.get("total_token_count", 0))
-
-        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0)) if parent_gen else 0.0
-        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0)) if parent_gen else 0
-        acc_cost = round(parent_acc_cost + call_cost, 6)
-        acc_tokens = parent_acc_tokens + call_tokens
-
-        cost_breakdown = {
-            "direct_image_cost_usd": call_cost,
-            "direct_image_tokens": call_tokens,
-            "parent_accumulated_cost_usd": parent_acc_cost,
-            "parent_accumulated_tokens": parent_acc_tokens,
-            "accumulated_cost_usd": acc_cost,
-            "accumulated_tokens": acc_tokens,
-            "call_metrics": metrics.get("cost_breakdown", {}),
-        }
+        call_cost, call_tokens, acc_cost, acc_tokens, cost_breakdown = self._accumulate_lineage_cost(
+            gen_result.metrics,
+            parent_gen,
+        )
 
         inpaint_meta = {
             "mask_path": mask_path,
@@ -958,7 +1014,7 @@ class GenerationService:
             "mask_stats": mask_stats,
             "prompt": prompt,
             "user_inpaint_prompt": prompt,
-            "inpaint_model": self.inpaint_model_name,
+            "model_name": active_model,
         }
 
         record = {
@@ -967,7 +1023,7 @@ class GenerationService:
             "moodboard_id": parent_gen.get("moodboard_id") if parent_gen else None,
             "is_baseline": False,
             "created_at": created_at,
-            "schema_json": {"inpaint_metadata": inpaint_meta, "inpaint_model": self.inpaint_model_name, "cost_breakdown": cost_breakdown},
+            "schema_json": {"inpaint_metadata": inpaint_meta, "model_name": active_model, "cost_breakdown": cost_breakdown},
             "compiled_prompt": spatial_prompt,
             "negative_prompt": eff_neg_prompt,
             "seed": eff_seed,
@@ -975,7 +1031,7 @@ class GenerationService:
             "aspect_ratio": eff_aspect,
             "resolution_width": width,
             "resolution_height": height,
-            "model_name": self.inpaint_model_name,
+            "model_name": active_model,
             "cost_usd": call_cost,
             "tokens": call_tokens,
             "accumulated_cost_usd": acc_cost,
@@ -1015,7 +1071,7 @@ class GenerationService:
     def compose_wardrobe(
         self,
         parent_id: str,
-        assignments: List[Union[Dict[str, Any], Any]],
+        assignments: List[object],
         aspect_ratio: Optional[str] = None,
         model_name: Optional[str] = None,
         seed: Optional[int] = None,
@@ -1025,7 +1081,7 @@ class GenerationService:
         imagen_model: Optional[str] = None,
         vision_model: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Multimodal wardrobe composition preserving subject identity and applying assigned garments.
         """
@@ -1037,6 +1093,7 @@ class GenerationService:
         parent_gen = self.db.get_generation(parent_id)
         if not parent_gen:
             raise ValueError(f"Parent generation '{parent_id}' not found")
+        self._assert_owner(parent_gen, user_id, "generation")
 
         parent_path = parent_gen.get("master_image_path")
         parent_image_bytes = self._load_image_bytes(parent_path)
@@ -1055,6 +1112,7 @@ class GenerationService:
                     new_prose = self.wardrobe_service.generate_photo_scene_description(
                         parent_image_bytes,
                         vision_model=vision_model,
+                        user_id=user_id,
                     )
                     if new_prose:
                         new_prose = self._sanitize_prompt_for_safety(new_prose)
@@ -1072,16 +1130,7 @@ class GenerationService:
                 except Exception as e:
                     logger.warning(f"On-the-fly photo scene ingestion failed for {parent_id}: {e}")
 
-        normalized_assignments: List[Dict[str, Any]] = []
-        for asgn in assignments:
-            if hasattr(asgn, "model_dump"):
-                normalized_assignments.append(asgn.model_dump())
-            elif hasattr(asgn, "dict"):
-                normalized_assignments.append(asgn.dict())
-            elif isinstance(asgn, dict):
-                normalized_assignments.append(dict(asgn))
-            else:
-                normalized_assignments.append(getattr(asgn, "__dict__", {}))
+        normalized_assignments = self._normalize_assignments(assignments)
 
         grounded_data = {}
         if self.wardrobe_service is not None:
@@ -1103,15 +1152,11 @@ class GenerationService:
         )
 
         # Trace lineage depth for progressive turn numbering and chromatic continuity
-        lineage_depth, root_gen = self._trace_lineage(parent_gen)
-        root_image_bytes = None
-        if root_gen and root_gen.get("master_image_path"):
-            try:
-                root_image_bytes = self._load_image_bytes(root_gen["master_image_path"])
-            except Exception as e:
-                logger.warning(f"Could not load root image bytes for chromatic grounding: {e}")
+        lineage_depth, _root_gen, is_dual_ref, root_image_bytes = self._resolve_dual_reference(
+            parent_gen,
+            context_label="chromatic grounding",
+        )
 
-        is_dual_ref = bool(lineage_depth >= 1 and root_image_bytes and root_image_bytes != parent_image_bytes)
         target_canvas = "Reference Image #2 (Current Scene)" if is_dual_ref else "Reference Image #1"
 
         garment_references: List[bytes] = []
@@ -1206,7 +1251,7 @@ class GenerationService:
             extra_neg.extend(["scrambled text", "altered logos", "fake text", "misspelled words", "generic replacement graphics"])
         comp_neg_prompt = f"{base_neg_prompt}, {', '.join(extra_neg)}" if extra_neg else base_neg_prompt
 
-        image_bytes_out = self._call_multi_image_model(
+        gen_result = self._call_multi_image_model(
             contents=all_refs + [composition_prompt],
             aspect_ratio=eff_aspect,
             model_name=active_model,
@@ -1214,43 +1259,26 @@ class GenerationService:
             negative_prompt=comp_neg_prompt,
             audit_request_id=req_id,
         )
+        image_bytes_out = gen_result.image_bytes
 
         filename = f"{child_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes_out, eff_aspect)
 
-        metrics = self.image_generator.last_call_metrics
-        image_call_cost = float(metrics.get("cost_usd", 0.0))
-        image_call_tokens = int(metrics.get("total_token_count", 0))
-
-        grounding_cost = float(grounded_data.get("cost_usd") or 0.0)
-        grounding_toks_raw = grounded_data.get("tokens")
-        grounding_tokens = int(
-            grounding_toks_raw.get("total_token_count", 0)
-            if isinstance(grounding_toks_raw, dict)
-            else (grounding_toks_raw or 0)
+        grounding_cost, grounding_tokens = self._extract_grounding_usage(grounded_data)
+        turn_cost, turn_tokens, acc_cost, acc_tokens, cost_breakdown = self._accumulate_lineage_cost(
+            gen_result.metrics,
+            parent_gen,
+            aux_cost=grounding_cost,
+            aux_tokens=grounding_tokens,
+            extra_breakdown={
+                "grounding_cost_usd": grounding_cost,
+                "grounding_tokens": grounding_tokens,
+            },
+            image_cost_key="image_model_cost_usd",
+            image_tokens_key="image_model_tokens",
+            include_turn_totals=True,
+            round_turn_cost=True,
         )
-
-        turn_cost = round(image_call_cost + grounding_cost, 6)
-        turn_tokens = image_call_tokens + grounding_tokens
-
-        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0)) if parent_gen else 0.0
-        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0)) if parent_gen else 0
-        acc_cost = round(parent_acc_cost + turn_cost, 6)
-        acc_tokens = parent_acc_tokens + turn_tokens
-
-        cost_breakdown = {
-            "image_model_cost_usd": image_call_cost,
-            "image_model_tokens": image_call_tokens,
-            "grounding_cost_usd": grounding_cost,
-            "grounding_tokens": grounding_tokens,
-            "turn_cost_usd": turn_cost,
-            "turn_tokens": turn_tokens,
-            "parent_accumulated_cost_usd": parent_acc_cost,
-            "parent_accumulated_tokens": parent_acc_tokens,
-            "accumulated_cost_usd": acc_cost,
-            "accumulated_tokens": acc_tokens,
-            "call_metrics": metrics.get("cost_breakdown", {}),
-        }
 
         schema_data = {
             "wardrobe_assignments": normalized_assignments,
@@ -1286,6 +1314,22 @@ class GenerationService:
         }
         self.db.create_generation(user_id=user_id, gen_data=record)
 
+        grounded_assignments = grounded_data.get("assignments") or []
+        assignments_to_store = grounded_assignments if grounded_assignments else normalized_assignments
+        for idx, asgn in enumerate(assignments_to_store):
+            self.db.create_composition_assignment(
+                user_id=user_id,
+                assignment_data={
+                    "id": asgn.get("id") or f"ca_{uuid.uuid4().hex[:8]}",
+                    "generation_id": child_id,
+                    "wardrobe_item_id": asgn.get("wardrobe_item_id"),
+                    "pin_number": asgn.get("pin_number", idx + 1),
+                    "drop_position": asgn.get("drop_position") or {},
+                    "target_description": asgn.get("target_description") or "",
+                    "region_bbox": asgn.get("region_bbox"),
+                },
+            )
+
         return {
             "generation_id": child_id,
             "parent_id": parent_id,
@@ -1314,7 +1358,7 @@ class GenerationService:
     def compose_props(
         self,
         parent_id: str,
-        assignments: List[Union[Dict[str, Any], Any]],
+        assignments: List[object],
         aspect_ratio: Optional[str] = None,
         model_name: Optional[str] = None,
         seed: Optional[int] = None,
@@ -1324,7 +1368,7 @@ class GenerationService:
         imagen_model: Optional[str] = None,
         vision_model: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Multimodal prop composition inserting designated objects into the scene with
         full physical integration (contact surfaces, perspective lines, contact shadows, depth occlusion).
@@ -1337,6 +1381,7 @@ class GenerationService:
         parent_gen = self.db.get_generation(parent_id)
         if not parent_gen:
             raise ValueError(f"Parent generation '{parent_id}' not found")
+        self._assert_owner(parent_gen, user_id, "generation")
 
         parent_path = parent_gen.get("master_image_path")
         parent_image_bytes = self._load_image_bytes(parent_path)
@@ -1344,43 +1389,7 @@ class GenerationService:
         eff_aspect = aspect_ratio or parent_gen.get("aspect_ratio", "2:3")
         eff_seed = seed if seed is not None else parent_gen.get("seed", 4289102)
 
-        parent_prompt = parent_gen.get("compiled_prompt") or parent_gen.get("prompt") or ""
-        is_direct_upload = parent_id.startswith("gen_upload_") or parent_gen.get("model_name") == "direct_upload"
-
-        # On-the-fly legacy ingestion fallback for direct uploads lacking rich scene prose
-        if is_direct_upload and (not parent_prompt or parent_prompt.startswith("Directly ingested photo:")):
-            if self.wardrobe_service is not None and parent_image_bytes:
-                try:
-                    logger.info(f"Running on-the-fly scene ingestion for legacy direct upload {parent_id} in compose_props")
-                    new_prose = self.wardrobe_service.generate_photo_scene_description(
-                        parent_image_bytes,
-                        vision_model=vision_model,
-                    )
-                    if new_prose:
-                        parent_prompt = new_prose
-                        try:
-                            parent_schema = dict(parent_gen.get("schema_json") or {})
-                            parent_schema["has_scene_prose"] = True
-                            self.db.update_generation(parent_id, {
-                                "compiled_prompt": new_prose,
-                                "prompt": new_prose,
-                                "schema_json": parent_schema,
-                            })
-                        except Exception as ue:
-                            logger.warning(f"Could not update Firestore parent record for {parent_id}: {ue}")
-                except Exception as e:
-                    logger.warning(f"On-the-fly photo scene ingestion failed for {parent_id}: {e}")
-
-        normalized_assignments: List[Dict[str, Any]] = []
-        for asgn in assignments:
-            if hasattr(asgn, "model_dump"):
-                normalized_assignments.append(asgn.model_dump())
-            elif hasattr(asgn, "dict"):
-                normalized_assignments.append(asgn.dict())
-            elif isinstance(asgn, dict):
-                normalized_assignments.append(dict(asgn))
-            else:
-                normalized_assignments.append(getattr(asgn, "__dict__", {}))
+        normalized_assignments = self._normalize_assignments(assignments)
 
         grounded_data = {}
         if self.prop_service is not None:
@@ -1403,15 +1412,11 @@ class GenerationService:
         )
 
         # Trace lineage depth for progressive turn numbering and chromatic continuity
-        lineage_depth, root_gen = self._trace_lineage(parent_gen)
-        root_image_bytes = None
-        if root_gen and root_gen.get("master_image_path"):
-            try:
-                root_image_bytes = self._load_image_bytes(root_gen["master_image_path"])
-            except Exception as e:
-                logger.warning(f"Could not load root image bytes for prop chromatic grounding: {e}")
+        lineage_depth, _root_gen, is_dual_ref, root_image_bytes = self._resolve_dual_reference(
+            parent_gen,
+            context_label="prop chromatic grounding",
+        )
 
-        is_dual_ref = bool(lineage_depth >= 1 and root_image_bytes and root_image_bytes != parent_image_bytes)
         target_canvas = "Reference Image #2 (Current Scene)" if is_dual_ref else "Reference Image #1"
 
         prop_references: List[bytes] = []
@@ -1507,7 +1512,7 @@ class GenerationService:
         extra_neg = ["floating objects", "detached shadows", "ungrounded items", "distorted proportions"]
         comp_neg_prompt = f"{base_neg_prompt}, {', '.join(extra_neg)}" if extra_neg else base_neg_prompt
 
-        image_bytes_out = self._call_multi_image_model(
+        gen_result = self._call_multi_image_model(
             contents=all_refs + [composition_prompt],
             aspect_ratio=eff_aspect,
             model_name=active_model,
@@ -1515,43 +1520,26 @@ class GenerationService:
             negative_prompt=comp_neg_prompt,
             audit_request_id=req_id,
         )
+        image_bytes_out = gen_result.image_bytes
 
         filename = f"{child_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes_out, eff_aspect)
 
-        metrics = self.image_generator.last_call_metrics
-        image_call_cost = float(metrics.get("cost_usd", 0.0))
-        image_call_tokens = int(metrics.get("total_token_count", 0))
-
-        grounding_cost = float(grounded_data.get("cost_usd") or 0.0)
-        grounding_toks_raw = grounded_data.get("tokens")
-        grounding_tokens = int(
-            grounding_toks_raw.get("total_token_count", 0)
-            if isinstance(grounding_toks_raw, dict)
-            else (grounding_toks_raw or 0)
+        grounding_cost, grounding_tokens = self._extract_grounding_usage(grounded_data)
+        turn_cost, turn_tokens, acc_cost, acc_tokens, cost_breakdown = self._accumulate_lineage_cost(
+            gen_result.metrics,
+            parent_gen,
+            aux_cost=grounding_cost,
+            aux_tokens=grounding_tokens,
+            extra_breakdown={
+                "grounding_cost_usd": grounding_cost,
+                "grounding_tokens": grounding_tokens,
+            },
+            image_cost_key="image_model_cost_usd",
+            image_tokens_key="image_model_tokens",
+            include_turn_totals=True,
+            round_turn_cost=True,
         )
-
-        turn_cost = round(image_call_cost + grounding_cost, 6)
-        turn_tokens = image_call_tokens + grounding_tokens
-
-        parent_acc_cost = float(parent_gen.get("accumulated_cost_usd", 0.0)) if parent_gen else 0.0
-        parent_acc_tokens = int(parent_gen.get("accumulated_tokens", 0)) if parent_gen else 0
-        acc_cost = round(parent_acc_cost + turn_cost, 6)
-        acc_tokens = parent_acc_tokens + turn_tokens
-
-        cost_breakdown = {
-            "image_model_cost_usd": image_call_cost,
-            "image_model_tokens": image_call_tokens,
-            "grounding_cost_usd": grounding_cost,
-            "grounding_tokens": grounding_tokens,
-            "turn_cost_usd": turn_cost,
-            "turn_tokens": turn_tokens,
-            "parent_accumulated_cost_usd": parent_acc_cost,
-            "parent_accumulated_tokens": parent_acc_tokens,
-            "accumulated_cost_usd": acc_cost,
-            "accumulated_tokens": acc_tokens,
-            "call_metrics": metrics.get("cost_breakdown", {}),
-        }
 
         schema_data = {
             "prop_assignments": normalized_assignments,
@@ -1592,7 +1580,7 @@ class GenerationService:
             pin_num = asgn.get("pin_number", 1)
             bbox = asgn.get("bounding_box") or {"ymin": 0.4, "xmin": 0.4, "ymax": 0.6, "xmax": 0.6}
             scale_preset = asgn.get("scale_preset", "medium")
-            custom_instruction = asgn.get("custom_instruction")
+            asgn_instruction = asgn.get("custom_instruction")
             target_desc = asgn.get("target_description") or ""
 
             assign_data = {
@@ -1603,7 +1591,7 @@ class GenerationService:
                 "bounding_box": bbox,
                 "scale_preset": scale_preset,
                 "target_description": target_desc,
-                "custom_instruction": custom_instruction,
+                "custom_instruction": asgn_instruction,
             }
             self.db.create_prop_assignment(user_id=user_id, assignment_data=assign_data)
 
@@ -1656,9 +1644,9 @@ class GenerationService:
         aspect_ratio: Optional[str] = "1:1",
         parent_id: Optional[str] = None,
         moodboard_id: Optional[str] = None,
-        chips_snapshot: Optional[Any] = None,
+        chips_snapshot: Optional[object] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Legacy single image generation endpoint.
         """
@@ -1669,7 +1657,7 @@ class GenerationService:
         created_at = datetime.now(timezone.utc).isoformat()
         req_id = f"legacy_gen_{uuid.uuid4().hex[:8]}"
 
-        image_bytes = self._call_image_model(
+        gen_result = self._call_image_model(
             prompt=prompt,
             aspect_ratio=eff_aspect,
             model_name=self.model_name,
@@ -1677,11 +1665,12 @@ class GenerationService:
             negative_prompt=eff_neg_prompt,
             audit_request_id=req_id,
         )
+        image_bytes = gen_result.image_bytes
 
         filename = f"{gen_id}_master.png"
         master_path, width, height = self._save_generation_image(user_id, filename, image_bytes, eff_aspect)
 
-        metrics = self.image_generator.last_call_metrics
+        metrics = gen_result.metrics or {}
         call_cost = float(metrics.get("cost_usd", 0.0))
         call_tokens = int(metrics.get("total_token_count", 0))
 

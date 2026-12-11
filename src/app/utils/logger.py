@@ -1,3 +1,5 @@
+"""Structured stdout logging and ContextVar-based request/trace correlation helpers."""
+
 import sys
 import logging
 from contextvars import ContextVar

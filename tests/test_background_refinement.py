@@ -56,8 +56,9 @@ def test_firestore_background_references_crud(mock_db_and_storage):
     }
     created = db_mgr.create_background_reference(user_id=user_id, bg_data=bg_data)
     assert created["id"] == "bg_test_001"
-    assert created["image_url"] == f"/api/images/{user_id}/backgrounds/bg_test_001.png"
-    assert created["thumbnail_url"] == f"/api/images/{user_id}/backgrounds/bg_test_001_thumb.png"
+    assert created["image_url"].startswith(f"/api/images/{user_id}/backgrounds/bg_test_001.png?")
+    assert "sig=" in created["image_url"]
+    assert created["thumbnail_url"].startswith(f"/api/images/{user_id}/backgrounds/bg_test_001_thumb.png?")
 
     # Get single background reference
     fetched = db_mgr.get_background_reference("bg_test_001")

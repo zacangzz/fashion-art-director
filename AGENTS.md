@@ -119,11 +119,13 @@ interaction = client.interactions.create(
 When modifying existing pages or creating new views in `src/frontend/`:
 
 1. **Design System & Aesthetics ([DESIGN.md](file:///Users/zacang/Documents/datascience/image-gen-pipeline/DESIGN.md))**:
-   - Adhere strictly to the **Luxury Obsidian Dark** theme:
-     - Base canvas: `--bg-dark` (`#07090e`), Panel surfaces: `--bg-surface` (`#10141e`), Elevated modals/popovers: `--bg-surface-elevated` (`#171d2b`).
-     - Accents: Electric Indigo (`#6366f1` / `#a855f7`), Vision Cyan (`#06b6d4`), Success Emerald (`#10b981`), Warning Amber (`#f59e0b`), Conflict Rose (`#ef4444`).
-     - Glassmorphism: Semi-transparent borders (`rgba(255, 255, 255, 0.08)`), multi-tier backdrop blurs (`backdrop-filter: blur(14px)`), and radial glow backdrops.
-   - Typography: Use `Inter` for UI copy, buttons, and headings; use `JetBrains Mono` for technical metadata, resolutions, aspect ratios, and seeds.
+   - Follow the **Gallery Lumina** light editorial theme defined in `src/frontend/src/index.css` `:root`:
+     - Canvases and surfaces: `--bg-dark` / `--bg-canvas` (`#f9f9fb`, Gallery Chalk), `--bg-surface` (`#ffffff`, Pure Optic White), `--bg-surface-elevated` / `--bg-inset` (`#f4f4f6`), `--bg-surface-hover` (`#ebf3fe`), `--bg-surface-active` (`#dbeafe`).
+     - Hairline borders: `--border-color` (`#eeeef2`), `--border-color-hover` (`#e2e4e9`), `--border-focus` (`#2563eb`).
+     - Typography colors: `--text-primary` (`#18181b`), `--text-secondary` (`#52525b`), `--text-tertiary` / `--text-muted` (`#71717a`), `--text-inverse` (`#ffffff`).
+     - Accents: Sky Blue (`--accent-primary`: `#2563eb`, `--accent-primary-hover`: `#1d4ed8`, `--accent-vibrant`: `#3b82f6`), Emerald (`--accent-secondary`: `#10b981`), Amber (`--accent-warning`: `#f59e0b`), Crimson (`--accent-danger`: `#ef4444`).
+     - Radii and Vitrine Glass: Sharp `0px` radii (`--radius-xs` to `--radius-xl`), `--radius-pill` (`9999px`), and translucent header glass (`rgba(255, 255, 255, 0.88)`, `backdrop-filter: blur(20px) saturate(160%)`).
+   - Typography: Use `--font-serif` (`'Bodoni Moda', Georgia, 'Times New Roman', serif`) for editorial titles, `--font-sans` (`'Hanken Grotesk', 'Inter', system-ui, -apple-system, sans-serif`) for UI copy and buttons, and `--font-mono` (`'JetBrains Mono', 'Fira Code', monospace`) for technical metadata, resolutions, aspect ratios, and seeds.
 
 2. **Atomic UI Primitives & Composition (`components/ui/`)**:
    - **Always compose shared UI primitives** ([`Button`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Button.jsx), [`Modal`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Modal.jsx), [`Badge`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Badge.jsx), [`Card`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Card.jsx), [`Select`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Select.jsx), [`Input`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Input.jsx), [`Slider`](file:///Users/zacang/Documents/datascience/image-gen-pipeline/src/frontend/src/components/ui/Slider.jsx)) from `src/frontend/src/components/ui/` instead of writing ad-hoc raw elements.

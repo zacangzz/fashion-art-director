@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   Upload,
@@ -31,6 +31,7 @@ export default function PropsPanel({
   assignments = [],
   onAddAssignment,
   onRemoveAssignment,
+  onRemoveAssignmentsByItemId,
   onClearAssignments,
   onUpdatePropScale,
   onUpdatePropNotes,
@@ -41,6 +42,7 @@ export default function PropsPanel({
 }) {
   const [items, setItems] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -51,36 +53,11 @@ export default function PropsPanel({
 
   const fileInputRef = useRef(null);
 
-  // Load prop library items on mount or when panel opens
-  useEffect(() => {
-    if (isOpen) {
-      loadItems();
-    }
-  }, [isOpen]);
+  const hasPendingUpscale = items.some(
+    (item) => item.upscale_status === 'pending' || item.upscale_status === 'processing'
+  );
 
-  // Auto-poll while any props are pending or processing AI detail upscaling
-  useEffect(() => {
-    if (!isOpen) return;
-    const hasPendingUpscale = items.some(
-      (item) => item.upscale_status === 'pending' || item.upscale_status === 'processing'
-    );
-    if (!hasPendingUpscale) return;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetchPropItems();
-        if (res.items) {
-          setItems(res.items);
-        }
-      } catch (err) {
-        console.warn('Failed to poll prop items status:', err);
-      }
-    }, 2500);
-
-    return () => clearInterval(interval);
-  }, [isOpen, items]);
-
-  const loadItems = async () => {
+  const loadItems = useCallback(async () => {
     try {
       setIsLoading(true);
       setErrorMessage(null);
@@ -90,8 +67,38 @@ export default function PropsPanel({
       setErrorMessage(err.message || 'Failed to load prop library.');
     } finally {
       setIsLoading(false);
+      setHasLoaded(true);
     }
-  };
+  }, []);
+
+  // Load prop library items on mount or when panel opens
+  useEffect(() => {
+    if (isOpen) {
+      loadItems();
+    }
+  }, [isOpen, loadItems]);
+
+  // Auto-poll while any props are pending or processing AI detail upscaling
+  useEffect(() => {
+    if (!isOpen || !hasPendingUpscale) return;
+    let cancelled = false;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetchPropItems();
+        if (!cancelled && res.items) {
+          setItems(res.items);
+        }
+      } catch (err) {
+        console.warn('Failed to poll prop items status:', err);
+      }
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isOpen, hasPendingUpscale]);
 
   const handleFileUpload = async (e) => {
     const files = e.target.files;
@@ -122,20 +129,25 @@ export default function PropsPanel({
     }
   };
 
-  const handleDeleteItem = async (e, id) => {
-    e.stopPropagation();
-    if (!window.confirm('Remove this prop from your library?')) return;
+  const handleDeleteItem = async (e, id, skipConfirm = false) => {
+    e?.stopPropagation?.();
+    if (!skipConfirm && !window.confirm('Remove this prop from your library?')) return;
     try {
       await deletePropItem(id);
       setItems((prev) => prev.filter((item) => item.id !== id));
       if (previewItemId === id) {
         setPreviewItemId(null);
       }
-      assignments.forEach((asgn) => {
-        if (asgn.prop_item_id === id) {
-          onRemoveAssignment?.(asgn.pin_number);
-        }
-      });
+      if (onRemoveAssignmentsByItemId) {
+        onRemoveAssignmentsByItemId(id);
+      } else {
+        assignments
+          .filter((asgn) => asgn.prop_item_id === id)
+          .sort((a, b) => b.pin_number - a.pin_number)
+          .forEach((asgn) => {
+            onRemoveAssignment?.(asgn.pin_number);
+          });
+      }
     } catch (err) {
       setErrorMessage(err.message || 'Failed to delete prop.');
     }
@@ -169,6 +181,16 @@ export default function PropsPanel({
   const filteredItems = selectedCategory === 'all'
     ? items
     : items.filter((item) => (item.category || 'decor').toLowerCase() === selectedCategory);
+
+  const validAssignments = assignments.filter((a) => {
+    if (!a || !a.prop_item_id) return false;
+    if (hasLoaded) {
+      return items.some((item) => item.id === a.prop_item_id);
+    }
+    return true;
+  });
+  const isComposeDisabled =
+    validAssignments.length === 0 || isComposing || hasPendingUpscale || !activeGenerationId;
 
   if (!isOpen) return null;
 
@@ -590,9 +612,9 @@ export default function PropsPanel({
             placeholder="Scene instruction (e.g. realistic reflections, ground on marble)"
             value={customInstruction}
             onChange={(e) => setCustomInstruction(e.target.value)}
-            disabled={isComposing || assignments.length === 0}
+            disabled={isComposing || validAssignments.length === 0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && assignments.length > 0) {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isComposeDisabled) {
                 onCompose?.(customInstruction);
               }
             }}
@@ -604,7 +626,8 @@ export default function PropsPanel({
           type="button"
           className="btn-primary w-full wardrobe-compose-btn"
           onClick={() => onCompose?.(customInstruction)}
-          disabled={assignments.length === 0 || isComposing}
+          disabled={isComposeDisabled}
+          title={hasPendingUpscale ? 'Waiting for 4K upscaling to complete...' : undefined}
           aria-label="Compose scene with props"
         >
           {isComposing ? (
@@ -616,7 +639,7 @@ export default function PropsPanel({
             <>
               <Sparkles size={15} />
               <span>
-                Compose Props ({assignments.length})
+                Compose Props ({validAssignments.length})
               </span>
             </>
           )}
@@ -624,21 +647,19 @@ export default function PropsPanel({
       </div>
 
       {/* Quality Preview & Inspector Modal */}
-      {previewItemId && (
-        <PropPreviewModal
-          isOpen={Boolean(previewItemId)}
-          onClose={() => setPreviewItemId(null)}
-          items={items}
-          initialItemId={previewItemId}
-          onAddAssignment={onAddAssignment}
-          onDeleteItem={handleDeleteItem}
-          onUpdateItem={(updated) => {
-            setItems((prev) =>
-              prev.map((it) => (it.id === updated.id ? { ...it, ...updated } : it))
-            );
-          }}
-        />
-      )}
+      <PropPreviewModal
+        isOpen={previewItemId !== null}
+        onClose={() => setPreviewItemId(null)}
+        items={items}
+        initialItemId={previewItemId}
+        onAddAssignment={onAddAssignment}
+        onDeleteItem={(e, id) => handleDeleteItem(e, id, true)}
+        onUpdateItem={(updated) => {
+          setItems((prev) =>
+            prev.map((it) => (it.id === updated.id ? { ...it, ...updated } : it))
+          );
+        }}
+      />
     </aside>
   );
 }

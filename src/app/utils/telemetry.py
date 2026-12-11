@@ -1,21 +1,40 @@
+"""Non-blocking Firestore telemetry event logger, trace correlation, and usage aggregation helpers."""
+
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
-from google.cloud.firestore import Client
 
+from app.utils.image_signing import build_signed_image_url
 from app.utils.logger import (
     get_logger,
     get_current_request_id,
-    set_current_request_id,
-    get_current_trace_id,
-    set_current_trace_id,
-    set_request_context,
-    request_id_var,
-    trace_id_var,
+    set_current_request_id,  # Re-exported for app.main
 )
 
 logger = get_logger("telemetry")
+
+_EXECUTOR_LOCK = threading.Lock()
+_TELEMETRY_EXECUTOR: Optional[ThreadPoolExecutor] = None
+
+
+def _get_telemetry_executor() -> ThreadPoolExecutor:
+    global _TELEMETRY_EXECUTOR
+    with _EXECUTOR_LOCK:
+        if _TELEMETRY_EXECUTOR is None:
+            _TELEMETRY_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="telemetry")
+        return _TELEMETRY_EXECUTOR
+
+
+def shutdown_telemetry_executor(wait: bool = True) -> None:
+    """Flushes pending telemetry writes and tears down the background executor."""
+    global _TELEMETRY_EXECUTOR
+    with _EXECUTOR_LOCK:
+        executor = _TELEMETRY_EXECUTOR
+        _TELEMETRY_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait)
 
 
 def generate_request_id(prefix: str = "req") -> str:
@@ -25,7 +44,7 @@ def generate_request_id(prefix: str = "req") -> str:
 
 def format_image_url(img_ref: Any) -> Optional[str]:
     """
-    Normalizes local or remote image references to a standard HTTP or API endpoint URL.
+    Normalizes local or remote image references to a signed `/api/images/` or HTTP URL.
     """
     if not img_ref:
         return None
@@ -36,9 +55,9 @@ def format_image_url(img_ref: Any) -> Optional[str]:
     s = img_ref.strip()
     if s.startswith("http://") or s.startswith("https://") or s.startswith("data:") or s.startswith("blob:"):
         return s
-    if s.startswith("/api/images/"):
+    if s.startswith("/api/images/") and "sig=" in s:
         return s
-    return f"/api/images/{s.lstrip('/')}"
+    return build_signed_image_url(s)
 
 
 def extract_prompt_fields_from_event(e: Dict[str, Any]) -> Dict[str, Optional[str]]:
@@ -203,7 +222,7 @@ class TelemetryLogger:
         return record
 
     def _dispatch_event_async(self, record: Dict[str, Any]) -> None:
-        def _write():
+        def _write() -> None:
             try:
                 db_client = self._get_db()
                 if db_client is not None:
@@ -213,9 +232,10 @@ class TelemetryLogger:
                 # Background telemetry should never interrupt active execution or fail tests
                 pass
 
-        # Non-blocking daemon thread execution
-        thread = threading.Thread(target=_write, daemon=True)
-        thread.start()
+        try:
+            _get_telemetry_executor().submit(_write)
+        except RuntimeError:
+            pass
 
 
 def query_audit_events(
@@ -249,7 +269,8 @@ def query_audit_events(
     except Exception:
         pass
 
-    docs = list(query.stream())
+    scan_cap = min(2000, max(1, (offset + limit) * (4 if search else 1)))
+    docs = list(query.limit(scan_cap).stream())
     events = [d.to_dict() for d in docs]
 
     if search:
@@ -287,7 +308,7 @@ def get_telemetry_summary_stats(
     """
     Computes summary telemetry metrics across stored Firestore events.
     """
-    res = query_audit_events(db=db, user_id=user_id, limit=5000, offset=0)
+    res = query_audit_events(db=db, user_id=user_id, limit=1000, offset=0)
     events = res.get("events", [])
 
     total_events = len(events)
@@ -370,7 +391,7 @@ def get_generation_runs(
     """
     Groups telemetry events by request_id into end-to-end generation run summaries.
     """
-    res = query_audit_events(db=db, user_id=user_id, limit=5000, offset=0)
+    res = query_audit_events(db=db, user_id=user_id, limit=1000, offset=0)
     all_events = res.get("events", [])
 
     # Group by request_id
@@ -553,7 +574,7 @@ def get_generation_runs(
             "cost_usd": round(total_cost, 6),
             "tokens": total_tokens,
             "models": list(models_used),
-            "primary_model": list(models_used)[0] if models_used else "gemini-3.7-flash",
+            "primary_model": list(models_used)[0] if models_used else "gemini-4-hydrogen",
             "component": list(components)[0] if components else "generation",
             "components": list(components),
             "prompt": prompt_snippet,

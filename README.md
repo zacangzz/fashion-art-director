@@ -1,6 +1,6 @@
 # Fashion AI Studio (Image Gen Pipeline)
 
-> **Creative & Fashion AI Studio** — An enterprise-grade, deterministic creative studio and image generation pipeline that transforms moodboard imagery and artistic intent into reproducible, high-fidelity visual assets powered by Google GenAI multimodal models (`gemini-3.5-flash-lite`, `gemini-3.7-flash`, `gemini-3.1-flash-image`, `gemini-3-pro-image`).
+> **Creative & Fashion AI Studio** — An enterprise-grade, deterministic creative studio and image generation pipeline that transforms moodboard imagery and artistic intent into reproducible, high-fidelity visual assets powered by Google GenAI multimodal models (`gemini-4-hydrogen`, `gemini-nano-banana-3`, `gemini-nano-banana-2.1`).
 
 ---
 
@@ -86,9 +86,8 @@ PORT=7860
 HOST=127.0.0.1
 DEBUG=True
 STORAGE_DIR=./storage
-VISION_MODEL=gemini-3.5-flash-lite
-IMAGEN_MODEL=gemini-3.1-flash-image
-INPAINT_MODEL=gemini-3-pro-image
+VISION_MODEL=gemini-4-hydrogen
+IMAGEN_MODEL=gemini-nano-banana-3
 ```
 
 #### 2. Start the Backend API Server

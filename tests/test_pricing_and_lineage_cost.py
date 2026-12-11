@@ -119,3 +119,70 @@ def test_lineage_cost_accumulation():
     rec_child_2 = db.get_generation("gen_child_02")
     assert rec_child_2["accumulated_cost_usd"] == 0.12
     assert rec_child_2["accumulated_tokens"] == 4800
+
+
+def test_calculate_cost_hydrogen_and_nano_banana_3():
+    hydrogen_cost = calculate_cost(
+        model="gemini-4-hydrogen",
+        prompt_tokens=1_000_000,
+        candidates_tokens=1_000_000,
+    )
+    assert hydrogen_cost["breakdown"]["prompt_cost_usd"] == 1.5
+    assert hydrogen_cost["breakdown"]["candidates_cost_usd"] == 7.5
+    assert hydrogen_cost["cost_usd"] == 9.0
+
+    for size, expected_img_cost in [
+        ("1K", 0.034),
+        ("2K", 0.051),
+        ("4K", 0.114),
+        ("8K", 0.341),
+    ]:
+        nb3_cost = calculate_cost(
+            model="gemini-nano-banana-3",
+            prompt_tokens=0,
+            candidates_tokens=0,
+            images_count=1,
+            image_size=size,
+        )
+        assert nb3_cost["breakdown"]["images_cost_usd"] == expected_img_cost
+
+
+def test_extract_usage_metadata_interactions_and_mock_safety():
+    from unittest.mock import MagicMock
+
+    class InteractionsUsageObj:
+        total_input_tokens = 300
+        total_output_tokens = 120
+        total_thought_tokens = 80
+        total_tokens = 500
+
+    class InteractionsRespObj:
+        usage = InteractionsUsageObj()
+
+    parsed_obj = extract_usage_metadata(InteractionsRespObj())
+    assert parsed_obj == {
+        "prompt_token_count": 300,
+        "candidates_token_count": 200,
+        "total_token_count": 500,
+    }
+
+    parsed_dict = extract_usage_metadata({
+        "usage": {
+            "total_input_tokens": 150,
+            "total_output_tokens": 50,
+            "total_thought_tokens": 25,
+        }
+    })
+    assert parsed_dict == {
+        "prompt_token_count": 150,
+        "candidates_token_count": 75,
+        "total_token_count": 225,
+    }
+
+    # Unset MagicMock attributes must not be coerced to 1
+    mock_resp = MagicMock()
+    assert extract_usage_metadata(mock_resp) == {
+        "prompt_token_count": 0,
+        "candidates_token_count": 0,
+        "total_token_count": 0,
+    }

@@ -1,4 +1,6 @@
-from typing import List, Dict, Any
+"""Model configuration endpoint exposing available and default vision/imagen models."""
+
+from typing import Dict, List, Union
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -7,17 +9,16 @@ from app.config import get_settings
 router = APIRouter(prefix="/api/models", tags=["Models Configuration"])
 
 AVAILABLE_VISION_MODELS: List[str] = [
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-3.7-flash",
 ]
 
 AVAILABLE_IMAGEN_MODELS: List[str] = [
-    "gemini-3.1-flash-lite-image",
-    "gemini-3.1-flash-image",
+    "gemini-nano-banana-3",
+    "gemini-nano-banana-2.1",
     "gemini-3-pro-image",
+    "gemini-3.1-flash-lite-image",
 ]
-
-FIXED_INPAINT_MODEL: str = "gemini-3-pro-image"
 
 
 class ModelConfigResponse(BaseModel):
@@ -25,11 +26,10 @@ class ModelConfigResponse(BaseModel):
     available_imagen_models: List[str]
     default_vision_model: str
     default_imagen_model: str
-    inpaint_model: str
 
 
 @router.get("/config", response_model=ModelConfigResponse)
-def get_models_config() -> Dict[str, Any]:
+def get_models_config() -> Dict[str, Union[List[str], str]]:
     """
     Returns available vision models and image generation models,
     as well as default models configured in the environment.
@@ -49,5 +49,4 @@ def get_models_config() -> Dict[str, Any]:
         "available_imagen_models": imagen_models,
         "default_vision_model": settings.VISION_MODEL,
         "default_imagen_model": settings.IMAGEN_MODEL,
-        "inpaint_model": FIXED_INPAINT_MODEL,
     }

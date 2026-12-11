@@ -20,6 +20,32 @@ export default function ComparisonModal({
   const [copiedA, setCopiedA] = useState(false);
   const [copiedB, setCopiedB] = useState(false);
 
+  const schemaA = useMemo(() => versionA?.schema_json || versionA?.schema || {}, [versionA]);
+  const schemaB = useMemo(() => versionB?.schema_json || versionB?.schema || {}, [versionB]);
+
+  // Compute key diffs between schemas unconditionally (Rules of Hooks)
+  const diffEntries = useMemo(() => {
+    if (!isOpen || !versionA || !versionB) return [];
+    const diffs = [];
+    const allKeys = Array.from(new Set([...Object.keys(schemaA), ...Object.keys(schemaB)]));
+
+    allKeys.forEach((key) => {
+      const valA = schemaA[key];
+      const valB = schemaB[key];
+      const strA = JSON.stringify(valA);
+      const strB = JSON.stringify(valB);
+
+      if (strA !== strB) {
+        diffs.push({
+          key,
+          valA: valA !== undefined ? JSON.stringify(valA, null, 1) : 'None',
+          valB: valB !== undefined ? JSON.stringify(valB, null, 1) : 'None',
+        });
+      }
+    });
+    return diffs;
+  }, [isOpen, versionA, versionB, schemaA, schemaB]);
+
   if (!isOpen || !versionA || !versionB) {
     return null;
   }
@@ -29,9 +55,6 @@ export default function ComparisonModal({
 
   const promptA = versionA.compiled_prompt || versionA.prompt || '';
   const promptB = versionB.compiled_prompt || versionB.prompt || '';
-
-  const schemaA = versionA.schema_json || versionA.schema || {};
-  const schemaB = versionB.schema_json || versionB.schema || {};
 
   const handleCopyA = async () => {
     if (!promptA) return;
@@ -54,28 +77,6 @@ export default function ComparisonModal({
       console.error('Failed to copy prompt B', err);
     }
   };
-
-  // Compute key diffs between schemas
-  const diffEntries = useMemo(() => {
-    const diffs = [];
-    const allKeys = Array.from(new Set([...Object.keys(schemaA), ...Object.keys(schemaB)]));
-
-    allKeys.forEach((key) => {
-      const valA = schemaA[key];
-      const valB = schemaB[key];
-      const strA = JSON.stringify(valA);
-      const strB = JSON.stringify(valB);
-
-      if (strA !== strB) {
-        diffs.push({
-          key,
-          valA: valA !== undefined ? JSON.stringify(valA, null, 1) : 'None',
-          valB: valB !== undefined ? JSON.stringify(valB, null, 1) : 'None',
-        });
-      }
-    });
-    return diffs;
-  }, [schemaA, schemaB]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>

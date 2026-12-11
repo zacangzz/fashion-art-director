@@ -1,23 +1,31 @@
+"""High-resolution 4K master export restoration and multi-preset ZIP bundle service."""
+
 import io
-import os
 import json
 import uuid
 import zipfile
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any
+from typing import Dict, Optional
 from PIL import Image
 
-from app.db.database import FirestoreManager, DatabaseManager
+from app.db.database import FirestoreManager
 from app.services.storage_service import StorageService
 from app.services.image_generator import ImageGenerator
 from app.utils.image_utils import (
-    ASPECT_RATIO_RESOLUTIONS,
     resize_and_crop,
+    standardize_image_to_srgb,
 )
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
 
 logger = get_logger("export_service")
+
+SUPPORTED_EXPORT_FORMATS: Dict[str, tuple[str, str]] = {
+    "PNG": ("PNG", "png"),
+    "JPG": ("JPEG", "jpg"),
+    "JPEG": ("JPEG", "jpg"),
+    "WEBP": ("WEBP", "webp"),
+}
 
 DEFAULT_UPSCALE_PROMPT = (
     "Restore, de-noise, and enhance the provided reference image as an authentic raw photo. "
@@ -53,7 +61,7 @@ class ExportService:
         storage_service: Optional[StorageService] = None,
         storage_dir: Optional[str] = None,
         audit_path: Optional[str] = None,
-        generation_service: Optional[Any] = None,
+        generation_service: Optional[object] = None,
     ):
         self._db = db_manager
         self.db = db_manager
@@ -75,7 +83,7 @@ class ExportService:
         self._db = value
         self.db = value
 
-    def _audit(self, event_name: str, request_id: str, **kwargs):
+    def _audit(self, event_name: str, request_id: str, **kwargs: object) -> None:
         try:
             self.telemetry.record_event(
                 component="export_service",
@@ -94,7 +102,7 @@ class ExportService:
         generation_id: str,
         prompt_override: Optional[str] = None,
         user_id: str = "local_dev_user",
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Sends the chosen generation image to Gemini with an image restoration and upscale prompt,
         saves the high-quality 4K master file via StorageService, and links the new generation record.
@@ -106,8 +114,12 @@ class ExportService:
         if not gen:
             self._audit("export_prepare_error", audit_request_id, error=f"Generation '{generation_id}' not found")
             raise ValueError(f"Generation '{generation_id}' not found")
+        if gen.get("user_id") and gen.get("user_id") != user_id:
+            raise PermissionError("Not authorized to export this generation.")
 
         source_path = gen.get("master_image_path")
+        if not source_path:
+            raise ValueError(f"Generation '{generation_id}' has no master image path")
         source_bytes = self._load_image_bytes(source_path)
 
         prompt = prompt_override or DEFAULT_UPSCALE_PROMPT
@@ -117,7 +129,7 @@ class ExportService:
         if not self.image_generator:
             raise RuntimeError("ImageGenerator not configured on ExportService")
 
-        upscaled_bytes = self.image_generator.generate(
+        gen_result = self.image_generator.generate_with_metrics(
             prompt=prompt,
             aspect_ratio=aspect_ratio,
             reference_images=[source_bytes],
@@ -125,12 +137,13 @@ class ExportService:
             image_size="4K",
             audit_request_id=audit_request_id,
         )
+        upscaled_bytes = standardize_image_to_srgb(gen_result.image_bytes, target_format="PNG")
 
         export_id = f"export_{uuid.uuid4().hex[:8]}"
         filename = f"{export_id}_4k.png"
 
-        pil_img = Image.open(io.BytesIO(upscaled_bytes))
-        width, height = pil_img.size
+        with Image.open(io.BytesIO(upscaled_bytes)) as pil_img:
+            width, height = pil_img.size
 
         export_storage_path = self.storage_service.upload_bytes(
             user_id=user_id,
@@ -140,9 +153,9 @@ class ExportService:
             content_type="image/png",
         )
 
-        metrics = self.image_generator.last_call_metrics or {}
-        call_cost = float(metrics.get("cost_usd", 0.04))
-        call_tokens = int(metrics.get("total_token_count", 1500))
+        metrics = gen_result.metrics or {}
+        call_cost = float(metrics.get("cost_usd", 0.0))
+        call_tokens = int(metrics.get("total_token_count", 0))
 
         export_record = {
             "id": export_id,
@@ -162,7 +175,7 @@ class ExportService:
             "aspect_ratio": aspect_ratio,
             "resolution_width": width,
             "resolution_height": height,
-            "model_name": "gemini-3-pro-image",
+            "model_name": self.image_generator.default_model,
             "cost_usd": call_cost,
             "tokens": call_tokens,
             "accumulated_cost_usd": round(float(gen.get("accumulated_cost_usd", 0.0)) + call_cost, 6),
@@ -204,55 +217,56 @@ class ExportService:
         audit_request_id = f"req_bundle_{uuid.uuid4().hex[:8]}"
         self._audit("export_bundle_started", audit_request_id, generation_id=generation_id)
 
+        fmt_key = (export_format or "").strip().upper()
+        if fmt_key not in SUPPORTED_EXPORT_FORMATS:
+            raise ValueError(
+                f"Unsupported export format '{export_format}'. Supported formats: PNG, JPEG, WEBP."
+            )
+        pil_format, ext = SUPPORTED_EXPORT_FORMATS[fmt_key]
+
         gen = self.db.get_generation(generation_id)
         if not gen:
             self._audit("export_bundle_error", audit_request_id, error=f"Generation '{generation_id}' not found")
             raise ValueError(f"Generation '{generation_id}' not found")
+        if gen.get("user_id") and gen.get("user_id") != user_id:
+            raise PermissionError("Not authorized to export this generation.")
 
         source_path = gen.get("master_image_path")
-        source_bytes = self._load_image_bytes(source_path)
-
-        master_img = Image.open(io.BytesIO(source_bytes))
-        if master_img.mode != "RGB":
-            master_img = master_img.convert("RGB")
+        if not source_path:
+            raise ValueError(f"Generation '{generation_id}' has no master image path")
+        source_bytes = standardize_image_to_srgb(self._load_image_bytes(source_path), target_format="PNG")
 
         zip_buf = io.BytesIO()
-        ext = export_format.lower()
-        if ext == "jpeg":
-            ext = "jpg"
+        with Image.open(io.BytesIO(source_bytes)) as opened_master:
+            master_img = opened_master.convert("RGB") if opened_master.mode != "RGB" else opened_master
+            with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+                save_kwargs = {"quality": jpeg_quality} if pil_format in ("JPEG", "WEBP") else {}
 
-        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
-            # 1. Include the pristine original master image
-            orig_buf = io.BytesIO()
-            if ext == "jpg":
-                master_img.save(orig_buf, format="JPEG", quality=jpeg_quality)
-            else:
-                master_img.save(orig_buf, format="PNG")
-            zip_file.writestr(f"00_Master_Original_{master_img.width}x{master_img.height}.{ext}", orig_buf.getvalue())
+                # 1. Include the pristine original master image
+                orig_buf = io.BytesIO()
+                master_img.save(orig_buf, format=pil_format, **save_kwargs)
+                zip_file.writestr(f"00_Master_Original_{master_img.width}x{master_img.height}.{ext}", orig_buf.getvalue())
 
-            # 2. Render and package all 8 presets
-            for preset_name, (target_w, target_h) in BUNDLE_PRESETS.items():
-                cropped = resize_and_crop(master_img, target_w, target_h)
-                img_buf = io.BytesIO()
-                if ext == "jpg":
-                    cropped.save(img_buf, format="JPEG", quality=jpeg_quality)
-                else:
-                    cropped.save(img_buf, format="PNG")
-                zip_file.writestr(f"{preset_name}.{ext}", img_buf.getvalue())
+                # 2. Render and package all presets
+                for preset_name, (target_w, target_h) in BUNDLE_PRESETS.items():
+                    cropped = resize_and_crop(master_img, target_w, target_h)
+                    img_buf = io.BytesIO()
+                    cropped.save(img_buf, format=pil_format, **save_kwargs)
+                    zip_file.writestr(f"{preset_name}.{ext}", img_buf.getvalue())
 
-            # 3. Include lineage metadata manifest
-            manifest = {
-                "generation_id": generation_id,
-                "exported_at": datetime.now(timezone.utc).isoformat(),
-                "aspect_ratio": gen.get("aspect_ratio"),
-                "seed": gen.get("seed"),
-                "model_name": gen.get("model_name"),
-                "compiled_prompt": gen.get("compiled_prompt"),
-                "negative_prompt": gen.get("negative_prompt"),
-                "accumulated_cost_usd": gen.get("accumulated_cost_usd"),
-                "presets_included": list(BUNDLE_PRESETS.keys()),
-            }
-            zip_file.writestr("manifest.json", json.dumps(manifest, indent=2))
+                # 3. Include lineage metadata manifest
+                manifest = {
+                    "generation_id": generation_id,
+                    "exported_at": datetime.now(timezone.utc).isoformat(),
+                    "aspect_ratio": gen.get("aspect_ratio"),
+                    "seed": gen.get("seed"),
+                    "model_name": gen.get("model_name"),
+                    "compiled_prompt": gen.get("compiled_prompt"),
+                    "negative_prompt": gen.get("negative_prompt"),
+                    "accumulated_cost_usd": gen.get("accumulated_cost_usd"),
+                    "presets_included": list(BUNDLE_PRESETS.keys()),
+                }
+                zip_file.writestr("manifest.json", json.dumps(manifest, indent=2))
 
         self._audit("export_bundle_success", audit_request_id, presets_count=len(BUNDLE_PRESETS))
         return zip_buf.getvalue()

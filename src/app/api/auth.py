@@ -1,8 +1,11 @@
-from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr, Field
+"""Authentication, whitelist management, and admin proxy API routes."""
 
-from app.auth.firebase_auth import get_current_user_profile, get_admin_user, get_current_user
+import re
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field, field_validator
+
+from app.auth.firebase_auth import get_admin_user, get_current_user_profile
 from app.dependencies import get_db_manager
 from app.db.database import FirestoreManager
 from app.utils.logger import get_logger
@@ -12,9 +15,20 @@ logger = get_logger("api_auth")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+_EMAIL_REGEX = re.compile(r"^[^/\s@]+@[^/\s@]+\.[^/\s@]+$")
+
+
 class InviteUserRequest(BaseModel):
     email: str = Field(..., description="Email address to invite / pre-authorize")
     role: str = Field("user", description="Role to assign: 'user' or 'admin'")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if not _EMAIL_REGEX.match(clean):
+            raise ValueError("A valid email address without '/' or whitespace is required.")
+        return clean
 
 
 class UpdateUserStatusRequest(BaseModel):
@@ -112,8 +126,8 @@ def invite_user(
     """
     (Admin only) Pre-authorizes an email address to join the Fashion Art Director Studio.
     """
-    email = body.email.strip().lower()
-    if not email or "@" not in email:
+    email = str(body.email).strip().lower()
+    if "/" in email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A valid email address is required.",
@@ -144,12 +158,18 @@ def update_user_status_endpoint(
     """
     (Admin only) Updates a user's approval status or role.
     """
-    # Prevent admin from disabling themselves
-    if user_id == admin_user.get("uid") and body.status == "disabled":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You cannot disable your own administrator account.",
-        )
+    # Prevent admin from disabling, unapproving, or demoting themselves
+    if user_id == admin_user.get("uid"):
+        if body.status is not None and body.status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot disable or unapprove your own administrator account.",
+            )
+        if body.role is not None and body.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot demote your own administrator role.",
+            )
 
     updated = db.update_user_status(user_id=user_id, status=body.status, role=body.role)
     if not updated:

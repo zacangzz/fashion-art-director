@@ -13,6 +13,7 @@ import sys
 import os
 import argparse
 from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
 # Ensure src is in sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -46,7 +47,7 @@ def list_users():
     print()
 
 
-def add_or_update_user(email: str, role: str = "user", status: str = "approved"):
+def add_or_update_user(email: str, role: Optional[str] = None, status: Optional[str] = None) -> None:
     db = get_db()
     norm_email = email.strip().lower()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -54,30 +55,43 @@ def add_or_update_user(email: str, role: str = "user", status: str = "approved")
     docs = list(db.collection("users").where("email", "==", norm_email).stream())
     if docs:
         for d in docs:
-            db.collection("users").document(d.id).set({
-                "role": role,
-                "status": status,
-                "approved_at": now_iso if status == "approved" else None,
-            }, merge=True)
-            print(f"Updated existing user '{d.id}' ({norm_email}) -> role={role}, status={status}.")
+            existing = d.to_dict() or {}
+            updates: Dict[str, Any] = {}
+            if role is not None:
+                updates["role"] = role
+            if status is not None:
+                updates["status"] = status
+                if status == "approved" and not existing.get("approved_at"):
+                    updates["approved_at"] = now_iso
+                elif status != "approved":
+                    updates["approved_at"] = None
+            if updates:
+                db.collection("users").document(d.id).set(updates, merge=True)
+            print(
+                f"Updated existing user '{d.id}' ({norm_email}) -> "
+                f"role={updates.get('role', existing.get('role'))}, status={updates.get('status', existing.get('status'))}."
+            )
     else:
+        resolved_role = role or "user"
+        resolved_status = status or "approved"
         invite_id = f"invite_{norm_email}"
         doc_data = {
             "id": invite_id,
             "email": norm_email,
             "display_name": norm_email.split("@")[0],
             "photo_url": None,
-            "role": role,
-            "status": status,
+            "role": resolved_role,
+            "status": resolved_status,
             "invited_by": "cli_admin",
             "created_at": now_iso,
-            "approved_at": now_iso if status == "approved" else None,
+            "approved_at": now_iso if resolved_status == "approved" else None,
             "last_login_at": None,
             "total_spend_usd": 0.0,
+            "total_spend_sgd": 0.0,
             "total_tokens": 0,
         }
         db.collection("users").document(invite_id).set(doc_data)
-        print(f"Created new user record '{invite_id}' ({norm_email}) -> role={role}, status={status}.")
+        print(f"Created new user record '{invite_id}' ({norm_email}) -> role={resolved_role}, status={resolved_status}.")
 
 
 def remove_user(email: str):
@@ -108,8 +122,8 @@ def main():
 
     update_parser = subparsers.add_parser("update", help="Update a user's role or status")
     update_parser.add_argument("--email", required=True, help="User email address")
-    update_parser.add_argument("--role", default="user", choices=["admin", "user"], help="User role")
-    update_parser.add_argument("--status", default="approved", choices=["approved", "pending_invite", "disabled"], help="Approval status")
+    update_parser.add_argument("--role", default=None, choices=["admin", "user"], help="User role")
+    update_parser.add_argument("--status", default=None, choices=["approved", "pending_invite", "disabled"], help="Approval status")
 
     # remove
     remove_parser = subparsers.add_parser("remove", help="Remove a user from whitelist")

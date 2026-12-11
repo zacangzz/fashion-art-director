@@ -1,12 +1,13 @@
-import os
+"""FastAPI dependency providers for Firestore, Storage, and Gemini services."""
+
 from functools import lru_cache
-from typing import Optional
+from fastapi import HTTPException, status
 from google import genai
 from google.genai import types
 
 from app.config import get_settings
 from app.firebase_init import get_storage_bucket, get_firestore_client
-from app.db.database import DatabaseManager, FirestoreManager
+from app.db.database import FirestoreManager
 from app.services.storage_service import StorageService
 from app.services.image_generator import ImageGenerator
 from app.services.vision_service import VisionService
@@ -104,7 +105,6 @@ def get_generation_service() -> GenerationService:
         storage_service=get_storage_service(),
         api_key=settings.GEMINI_API_KEY,
         model_name=settings.IMAGEN_MODEL,
-        inpaint_model_name=settings.INPAINT_MODEL,
         wardrobe_service=ws,
         prop_service=ps,
         vision_service=vs,
@@ -120,3 +120,17 @@ def get_export_service() -> ExportService:
         storage_service=get_storage_service(),
         image_generator=get_image_generator(),
     )
+
+
+def enforce_daily_spend_cap(db_manager: FirestoreManager, user_id: str) -> None:
+    """Raises HTTP 429 when `DAILY_SPEND_CAP_USD > 0` and user's daily spend meets/exceeds cap."""
+    settings = get_settings()
+    cap = float(settings.DAILY_SPEND_CAP_USD or 0.0)
+    if cap <= 0 or not user_id or user_id in ("anonymous", "public_anonymous"):
+        return
+    spent = db_manager.get_user_daily_spend_usd(user_id)
+    if spent >= cap:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily spend cap of ${cap:.2f} USD reached (${spent:.2f} spent today).",
+        )

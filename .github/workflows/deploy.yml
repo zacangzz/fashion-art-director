@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   PROJECT_ID: ai-art-director-prod
@@ -51,7 +50,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: latest
+          version: "10"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -80,6 +79,9 @@ jobs:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout Code
@@ -102,7 +104,7 @@ jobs:
             --source=. \
             --service-account=studio-runner@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
             --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest" \
-            --set-env-vars="GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCS_BUCKET=${{ env.PROJECT_ID }}-store,ENVIRONMENT=production,DAILY_SPEND_CAP_USD=20.0,GENAI_TIMEOUT_SECONDS=300" \
+            --update-env-vars="GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCS_BUCKET=${{ env.PROJECT_ID }}-store,ENVIRONMENT=production,DAILY_SPEND_CAP_USD=20.0,GENAI_TIMEOUT_SECONDS=300" \
             --memory=2Gi \
             --cpu=2 \
             --timeout=300 \
@@ -113,7 +115,7 @@ jobs:
       - name: Install pnpm for Firebase Deployment
         uses: pnpm/action-setup@v4
         with:
-          version: latest
+          version: "10"
 
       - name: Set up Node.js for Firebase Deployment
         uses: actions/setup-node@v4
@@ -137,6 +139,6 @@ jobs:
 
       - name: Deploy Firebase Rules, Indexes & Hosting
         run: |
-          npx -y firebase-tools deploy \
+          npx -y firebase-tools@13 deploy \
             --project=${{ env.PROJECT_ID }} \
             --only firestore:rules,firestore:indexes,hosting

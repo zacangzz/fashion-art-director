@@ -12,6 +12,7 @@ from app.services.storage_service import StorageService
 from app.services.prompt_compiler import PromptCompiler
 from app.services.vision_service import VisionService
 from app.services.generation_service import GenerationService
+from app.services.image_generator import ImageGenerationResult
 
 
 @pytest.fixture
@@ -153,12 +154,14 @@ def test_generation_service_spatial_staging_two_pass(mock_db_and_storage):
     }
 
     mock_img_gen = MagicMock()
-    mock_img_gen.last_call_metrics = {
-        "cost_usd": 0.151,
-        "total_token_count": 1200,
-        "cost_breakdown": {"prompt_cost_usd": 0.001, "images_cost_usd": 0.15},
-    }
-    mock_img_gen.generate.return_value = create_sample_png_bytes()
+    mock_img_gen.generate_with_metrics.return_value = ImageGenerationResult(
+        image_bytes=create_sample_png_bytes(),
+        metrics={
+            "cost_usd": 0.151,
+            "total_token_count": 1200,
+            "cost_breakdown": {"prompt_cost_usd": 0.001, "images_cost_usd": 0.15},
+        },
+    )
 
     gen_service = GenerationService(
         db_manager=db_mgr,
@@ -186,8 +189,8 @@ def test_generation_service_spatial_staging_two_pass(mock_db_and_storage):
     mock_vision.analyze_spatial_scene_reprojection.assert_called_once()
 
     # Verify multi-image was called with dual reference [parent, bg]
-    mock_img_gen.generate.assert_called_once()
-    call_args = mock_img_gen.generate.call_args
+    mock_img_gen.generate_with_metrics.assert_called_once()
+    call_args = mock_img_gen.generate_with_metrics.call_args
     passed_refs = call_args.kwargs.get("reference_images") or []
     assert len(passed_refs) == 2  # [parent_bytes, bg_bytes]
 

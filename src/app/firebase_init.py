@@ -1,7 +1,8 @@
-import os
+"""Firebase Admin SDK initialization and Firestore/Storage client accessors."""
+
 from typing import Optional
 import firebase_admin
-from firebase_admin import credentials, firestore, storage
+from firebase_admin import firestore, storage
 from app.config import get_settings
 
 _app: Optional[firebase_admin.App] = None

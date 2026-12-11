@@ -143,7 +143,7 @@ async function handleApiResponse(response, defaultMessage) {
 
 /**
  * Fetches model configuration including available vision & imagen models and server defaults.
- * @returns {Promise<{available_vision_models: string[], available_imagen_models: string[], default_vision_model: string, default_imagen_model: string, inpaint_model: string}>}
+ * @returns {Promise<{available_vision_models: string[], available_imagen_models: string[], default_vision_model: string, default_imagen_model: string}>}
  */
 export async function fetchModelConfig() {
   const response = await authFetch('/api/models/config');
@@ -410,7 +410,7 @@ export async function fetchBackgroundReferences(limit = 50) {
  * @returns {Promise<{status: string, id: string}>}
  */
 export async function deleteBackgroundReference(bgId) {
-  const response = await authFetch(`/api/backgrounds/${bgId}`, {
+  const response = await authFetch(`/api/backgrounds/${encodeURIComponent(bgId)}`, {
     method: 'DELETE',
   });
   return handleApiResponse(response, 'Failed to delete background reference');
@@ -422,7 +422,7 @@ export async function deleteBackgroundReference(bgId) {
  * @returns {Promise<{conversation_id: string, baseline_generation_id: string, messages: Array}>}
  */
 export async function fetchConversation(conversationId) {
-  const response = await authFetch(`/api/conversations/${conversationId}`);
+  const response = await authFetch(`/api/conversations/${encodeURIComponent(conversationId)}`);
   return handleApiResponse(response, 'Failed to fetch conversation history');
 }
 
@@ -441,7 +441,7 @@ export async function fetchHistory() {
  * @returns {Promise<Object>}
  */
 export async function fetchGeneration(id) {
-  const response = await authFetch(`/api/generations/${id}`);
+  const response = await authFetch(`/api/generations/${encodeURIComponent(id)}`);
   return handleApiResponse(response, 'Failed to fetch generation');
 }
 
@@ -451,7 +451,7 @@ export async function fetchGeneration(id) {
  * @returns {Promise<{root_id: string, ancestors: Array, descendants: Array}>}
  */
 export async function fetchLineage(id) {
-  const response = await authFetch(`/api/generations/${id}/lineage`);
+  const response = await authFetch(`/api/generations/${encodeURIComponent(id)}/lineage`);
   return handleApiResponse(response, 'Failed to fetch lineage');
 }
 
@@ -461,7 +461,7 @@ export async function fetchLineage(id) {
  * @returns {Promise<Object>}
  */
 export async function restoreGeneration(id) {
-  const response = await authFetch(`/api/generations/${id}/restore`, {
+  const response = await authFetch(`/api/generations/${encodeURIComponent(id)}/restore`, {
     method: 'POST',
   });
   return handleApiResponse(response, 'Failed to restore generation');
@@ -519,10 +519,10 @@ export async function exportBundle(generationId) {
 
 /**
  * Canvas Studio: Sends inpaint request with source image blob, mask blob, prompt and optional generation_id/seed/aspectRatio.
- * @param {Object} params { generationId, imageBlob, maskBlob, prompt, negativePrompt, seed, aspectRatio }
+ * @param {Object} params { generationId, imageBlob, maskBlob, prompt, negativePrompt, seed, aspectRatio, imagenModel }
  * @returns {Promise<{generation_id: string, parent_id: string, image_url: string, created_at: string, compiled_prompt: string, seed: number, aspect_ratio: string, resolution: Object}>}
  */
-export async function inpaintRegion({ generationId, imageBlob, maskBlob, prompt, negativePrompt = null, seed = null, aspectRatio = null }) {
+export async function inpaintRegion({ generationId, imageBlob, maskBlob, prompt, negativePrompt = null, seed = null, aspectRatio = null, imagenModel = null }) {
   const formData = new FormData();
   if (generationId) {
     formData.append('generation_id', generationId);
@@ -538,6 +538,9 @@ export async function inpaintRegion({ generationId, imageBlob, maskBlob, prompt,
   }
   if (aspectRatio && typeof aspectRatio === 'string') {
     formData.append('aspect_ratio', aspectRatio);
+  }
+  if (imagenModel) {
+    formData.append('imagen_model', imagenModel);
   }
 
   const response = await authFetch('/api/inpaint', {
@@ -596,7 +599,7 @@ export async function fetchWardrobeItems() {
  * @returns {Promise<{status: string, id: string}>}
  */
 export async function deleteWardrobeItem(id) {
-  const response = await authFetch(`/api/wardrobe/items/${id}`, {
+  const response = await authFetch(`/api/wardrobe/items/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
   return handleApiResponse(response, 'Failed to delete wardrobe item');
@@ -746,7 +749,7 @@ export async function fetchPropItems() {
  * @returns {Promise<{status: string, id: string}>}
  */
 export async function deletePropItem(id) {
-  const response = await authFetch(`/api/props/items/${id}`, {
+  const response = await authFetch(`/api/props/items/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
   return handleApiResponse(response, 'Failed to delete prop item');
@@ -802,7 +805,7 @@ export async function composeProps(payload) {
  * @param {Object} [params]
  * @returns {Promise<{total: number, limit: number, offset: number, events: Array}>}
  */
-export async function fetchTelemetryEvents({ component, event, requestId, status, search, limit = 50, offset = 0 } = {}) {
+export async function fetchTelemetryEvents({ component, event, requestId, status, search, limit = 50, offset = 0, signal } = {}) {
   const query = new URLSearchParams();
   if (component) query.set('component', component);
   if (event) query.set('event', event);
@@ -812,7 +815,7 @@ export async function fetchTelemetryEvents({ component, event, requestId, status
   query.set('limit', String(limit));
   query.set('offset', String(offset));
 
-  const response = await authFetch(`/api/telemetry/events?${query.toString()}`);
+  const response = await authFetch(`/api/telemetry/events?${query.toString()}`, { signal });
   return handleApiResponse(response, 'Failed to fetch telemetry events');
 }
 
@@ -821,7 +824,7 @@ export async function fetchTelemetryEvents({ component, event, requestId, status
  * @param {Object} [params]
  * @returns {Promise<{total: number, limit: number, offset: number, runs: Array}>}
  */
-export async function fetchGenerationRuns({ component, status, search, limit = 50, offset = 0 } = {}) {
+export async function fetchGenerationRuns({ component, status, search, limit = 50, offset = 0, signal } = {}) {
   const query = new URLSearchParams();
   if (component && component !== 'all') query.set('component', component);
   if (status && status !== 'all') query.set('status', status);
@@ -829,7 +832,7 @@ export async function fetchGenerationRuns({ component, status, search, limit = 5
   query.set('limit', String(limit));
   query.set('offset', String(offset));
 
-  const response = await authFetch(`/api/telemetry/runs?${query.toString()}`);
+  const response = await authFetch(`/api/telemetry/runs?${query.toString()}`, { signal });
   return handleApiResponse(response, 'Failed to fetch generation runs');
 }
 
@@ -838,8 +841,8 @@ export async function fetchGenerationRuns({ component, status, search, limit = 5
  * @param {string} requestId
  * @returns {Promise<Array>}
  */
-export async function fetchRequestTrace(requestId) {
-  const response = await authFetch(`/api/telemetry/events/${encodeURIComponent(requestId)}`);
+export async function fetchRequestTrace(requestId, { signal } = {}) {
+  const response = await authFetch(`/api/telemetry/events/${encodeURIComponent(requestId)}`, { signal });
   return handleApiResponse(response, `Failed to fetch trace for request ${requestId}`);
 }
 
@@ -847,8 +850,8 @@ export async function fetchRequestTrace(requestId) {
  * Fetches summary statistics across stored telemetry events.
  * @returns {Promise<Object>}
  */
-export async function fetchTelemetryStats() {
-  const response = await authFetch('/api/telemetry/stats');
+export async function fetchTelemetryStats({ signal } = {}) {
+  const response = await authFetch('/api/telemetry/stats', { signal });
   return handleApiResponse(response, 'Failed to fetch telemetry statistics');
 }
 
@@ -857,12 +860,12 @@ export async function fetchTelemetryStats() {
  * @param {Object} [params]
  * @returns {Promise<{total_lines: number, logs: string[]}>}
  */
-export async function fetchSystemLogs({ lines = 200, level } = {}) {
+export async function fetchSystemLogs({ lines = 200, level, signal } = {}) {
   const query = new URLSearchParams();
   query.set('lines', String(lines));
   if (level) query.set('level', level);
 
-  const response = await authFetch(`/api/telemetry/logs?${query.toString()}`);
+  const response = await authFetch(`/api/telemetry/logs?${query.toString()}`, { signal });
   return handleApiResponse(response, 'Failed to fetch system logs');
 }
 
@@ -870,8 +873,8 @@ export async function fetchSystemLogs({ lines = 200, level } = {}) {
  * Fetches Firestore database collections summary with document counts.
  * @returns {Promise<{tables: Object}>}
  */
-export async function fetchDatabaseSummary() {
-  const response = await authFetch('/api/telemetry/db/summary');
+export async function fetchDatabaseSummary({ signal } = {}) {
+  const response = await authFetch('/api/telemetry/db/summary', { signal });
   return handleApiResponse(response, 'Failed to fetch database summary');
 }
 
@@ -881,12 +884,12 @@ export async function fetchDatabaseSummary() {
  * @param {Object} [params]
  * @returns {Promise<{table: string, total: number, limit: number, offset: number, rows: Array}>}
  */
-export async function fetchDatabaseTableRecords(tableName, { limit = 50, offset = 0 } = {}) {
+export async function fetchDatabaseTableRecords(tableName, { limit = 50, offset = 0, signal } = {}) {
   const query = new URLSearchParams();
   query.set('limit', String(limit));
   query.set('offset', String(offset));
 
-  const response = await authFetch(`/api/telemetry/db/${encodeURIComponent(tableName)}?${query.toString()}`);
+  const response = await authFetch(`/api/telemetry/db/${encodeURIComponent(tableName)}?${query.toString()}`, { signal });
   return handleApiResponse(response, `Failed to fetch records for collection ${tableName}`);
 }
 

@@ -1,6 +1,6 @@
-import os
+"""Application settings loaded from environment variables with sanitization validators."""
+
 from functools import lru_cache
-from typing import Any
 from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,15 +8,14 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     PORT: int = 7860
     HOST: str = "127.0.0.1"
-    DEBUG: bool = True
+    DEBUG: bool = False
     GCP_PROJECT_ID: str = "image-gen-studio-local"
     GCS_BUCKET: str = "image-gen-studio-local-bucket"
     DAILY_SPEND_CAP_USD: float = 20.0
     ENVIRONMENT: str = "local"
     STORAGE_DIR: str = "./storage"
-    VISION_MODEL: str = "gemini-3.5-flash-lite"
-    IMAGEN_MODEL: str = "gemini-3-pro-image"
-    INPAINT_MODEL: str = "gemini-3-pro-image"
+    VISION_MODEL: str = "gemini-4-hydrogen"
+    IMAGEN_MODEL: str = "gemini-nano-banana-3"
     GENAI_TIMEOUT_SECONDS: int = 900
     ADMIN_EMAILS: str = ""
 
@@ -26,13 +25,12 @@ class Settings(BaseSettings):
         admin_list = [e.strip().lower() for e in self.ADMIN_EMAILS.split(",") if e.strip()]
         return email.strip().lower() in admin_list
 
-    @field_validator("VISION_MODEL", "IMAGEN_MODEL", "INPAINT_MODEL", mode="before")
+    @field_validator("VISION_MODEL", "IMAGEN_MODEL", mode="before")
     @classmethod
-    def sanitize_model_name(cls, v: Any, info: ValidationInfo) -> str:
+    def sanitize_model_name(cls, v: object, info: ValidationInfo) -> str:
         defaults = {
-            "VISION_MODEL": "gemini-3.5-flash-lite",
-            "IMAGEN_MODEL": "gemini-3-pro-image",
-            "INPAINT_MODEL": "gemini-3-pro-image",
+            "VISION_MODEL": "gemini-4-hydrogen",
+            "IMAGEN_MODEL": "gemini-nano-banana-3",
         }
         if isinstance(v, str):
             v = v.split("#")[0].strip()
@@ -42,7 +40,7 @@ class Settings(BaseSettings):
 
     @field_validator("GEMINI_API_KEY", "GCP_PROJECT_ID", "GCS_BUCKET", "ENVIRONMENT", mode="before")
     @classmethod
-    def sanitize_env_string(cls, v: Any) -> Any:
+    def sanitize_env_string(cls, v: object) -> object:
         if isinstance(v, str):
             v = v.split("#")[0].strip()
         return v

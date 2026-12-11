@@ -1,15 +1,19 @@
-from fastapi import APIRouter, HTTPException, status, Depends
+"""4K master restoration and multi-ratio ZIP bundle export endpoints."""
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 
-from app.auth.firebase_auth import get_current_user
-from app.schemas.domain import ExportBundleRequest, PrepareExportRequest, PrepareExportResponse
+from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.dependencies import get_export_service
+from app.schemas.domain import ExportBundleRequest, PrepareExportRequest, PrepareExportResponse
 from app.services.export_service import ExportService
+from app.utils.logger import get_logger
 
+logger = get_logger("api_export")
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 
-@router.post("/prepare", response_model=PrepareExportResponse)
+@router.post("/prepare", response_model=PrepareExportResponse, dependencies=[Depends(check_daily_spend_cap)])
 def prepare_export(
     request: PrepareExportRequest,
     user: dict = Depends(get_current_user),
@@ -28,9 +32,10 @@ def prepare_export(
             detail=str(exc),
         )
     except Exception as exc:
+        logger.error(f"Failed to prepare export master: {exc}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to prepare export master: {str(exc)}",
+            detail="Failed to prepare export master.",
         )
 
 

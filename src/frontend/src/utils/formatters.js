@@ -28,8 +28,9 @@ export function formatSpendSGD(costSgd, costUsd, exchangeRate = 1.35) {
     return 'S$0.00';
   }
 
-  // Ceiling round to 2 decimal places: Math.ceil(x * 100) / 100
-  const roundedCeil = Math.ceil(val * 100) / 100;
+  // Ceiling round to 2 decimal places while suppressing IEEE-754 float overshoot (e.g. 0.14 * 100 = 14.000000000000002)
+  const scaledCents = Number((val * 100).toFixed(6));
+  const roundedCeil = Math.ceil(scaledCents) / 100;
   return `S$${roundedCeil.toFixed(2)}`;
 }
 

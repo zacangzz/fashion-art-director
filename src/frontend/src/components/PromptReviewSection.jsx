@@ -115,8 +115,10 @@ export default function PromptReviewSection({
     }
   };
 
+  const tempVal = Number.isFinite(Number(temperature)) ? Number(temperature) : 1.0;
+  const formattedTemp = tempVal.toFixed(2);
   const targetResolution = ASPECT_RATIO_RESOLUTIONS[aspectRatio] || '3840x2133';
-  const fullPromptPreview = `${(masterPrompt || '').trim()} Resolution: ${targetResolution} (Aspect ratio: ${aspectRatio}). Temperature: ${(Number(temperature) || 1.0).toFixed(2)}. 600 DPI ultra-high-resolution print quality. Seed: [Candidate Seed #1..4]. Do not include: ${DEFAULT_NEGATIVE_PROMPT}.`;
+  const fullPromptPreview = `${(masterPrompt || '').trim()} Resolution: ${targetResolution} (Aspect ratio: ${aspectRatio}). Temperature: ${formattedTemp}. 600 DPI ultra-high-resolution print quality. Seed: [Candidate Seed #1..4]. Do not include: ${DEFAULT_NEGATIVE_PROMPT}.`;
 
   const handleCopyFullPrompt = async () => {
     try {
@@ -168,7 +170,7 @@ export default function PromptReviewSection({
 
     const currentList = categories[catKey] || [];
     const newChip = {
-      id: `tag_${catKey}_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      id: `tag_${catKey}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       category: catKey,
       label: val,
       enabled: true,
@@ -546,7 +548,7 @@ export default function PromptReviewSection({
                   Full Prompt Submitted to API (Baseline Generation Preview)
                 </span>
                 <span className="baseline-prompt-tag">
-                  {targetResolution} ({aspectRatio}) • Temp {(Number(temperature) || 1.0).toFixed(2)}
+                  {targetResolution} ({aspectRatio}) • Temp {formattedTemp}
                 </span>
               </div>
 
@@ -612,7 +614,7 @@ export default function PromptReviewSection({
                   <div className="prompt-temp-header">
                     <SlidersHorizontal size={13} className="text-accent" />
                     <span className="prompt-temp-label">
-                      Temperature: <strong className="prompt-temp-val">{(Number(temperature) || 1.0).toFixed(2)}</strong>
+                      Temperature: <strong className="prompt-temp-val">{formattedTemp}</strong>
                     </span>
                     <span className="prompt-temp-hint">
                       {temperature < 0.6
@@ -638,7 +640,7 @@ export default function PromptReviewSection({
               </div>
 
               <span className="prompt-action-note">
-                Renders 4 unique baseline candidates across 4 distinct seeds concurrently at {targetResolution} (Temp {(Number(temperature) || 1.0).toFixed(2)}).
+                Renders 4 unique baseline candidates across 4 distinct seeds concurrently at {targetResolution} (Temp {formattedTemp}).
               </span>
             </div>
 

@@ -31,18 +31,16 @@ def dummy_image_bytes():
 
 
 def test_wardrobe_db_crud(test_db, dummy_image_bytes, tmp_path):
-    item_img = tmp_path / "crop1.png"
-    item_img.write_bytes(dummy_image_bytes)
-
-    source_img = tmp_path / "source1.png"
-    source_img.write_bytes(dummy_image_bytes)
+    storage_svc = StorageService(environment="local", storage_dir=str(tmp_path))
+    item_rel = storage_svc.upload_bytes("local_dev_user", "wardrobe/crops", "crop1.png", dummy_image_bytes, "image/png")
+    source_rel = storage_svc.upload_bytes("local_dev_user", "wardrobe/sources", "source1.png", dummy_image_bytes, "image/png")
 
     item_data = {
         "id": "wd_test_01",
-        "source_image_path": str(source_img),
+        "source_image_path": source_rel,
         "label": "Classic Blue Blazer",
         "category": "outerwear",
-        "cropped_image_path": str(item_img),
+        "cropped_image_path": item_rel,
         "bbox_json": [0.1, 0.1, 0.6, 0.6],
         "created_at": "2026-08-25T10:00:00Z",
     }
@@ -96,7 +94,7 @@ def test_segment_and_save_sheet_mocked(test_db, dummy_image_bytes, tmp_path):
             }
         ]
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     storage_dir = str(tmp_path / "storage")
     fake_bucket = MagicMock()
@@ -127,8 +125,13 @@ def test_segment_and_save_sheet_mocked(test_db, dummy_image_bytes, tmp_path):
 
 def test_upscale_garment_flow(test_db, dummy_image_bytes, tmp_path):
     storage_dir = str(tmp_path / "storage")
-    crop_path = tmp_path / "crop.png"
-    crop_path.write_bytes(dummy_image_bytes)
+    fake_bucket = MagicMock()
+    fake_blob = MagicMock()
+    fake_blob.download_as_bytes.return_value = dummy_image_bytes
+    fake_bucket.blob.return_value = fake_blob
+    storage_service = StorageService(bucket=fake_bucket, environment="local", storage_dir=storage_dir)
+
+    crop_rel = storage_service.upload_bytes("local_dev_user", "wardrobe/crops", "crop.png", dummy_image_bytes, "image/png")
 
     test_db.create_wardrobe_item(
         user_id="local_dev_user",
@@ -136,7 +139,7 @@ def test_upscale_garment_flow(test_db, dummy_image_bytes, tmp_path):
             "id": "item_123",
             "label": "Tweed Jacket",
             "category": "outerwear",
-            "cropped_image_path": str(crop_path),
+            "cropped_image_path": crop_rel,
             "created_at": "2026-08-25T10:00:00Z",
         }
     )
@@ -148,12 +151,6 @@ def test_upscale_garment_flow(test_db, dummy_image_bytes, tmp_path):
     fake_client.interactions.create.return_value = mock_interaction
 
     image_generator = ImageGenerator(client=fake_client)
-
-    fake_bucket = MagicMock()
-    fake_blob = MagicMock()
-    fake_blob.download_as_bytes.return_value = dummy_image_bytes
-    fake_bucket.blob.return_value = fake_blob
-    storage_service = StorageService(bucket=fake_bucket, environment="local")
 
     service = WardrobeService(
         db_manager=test_db,
@@ -192,7 +189,7 @@ def test_wardrobe_api_endpoints(test_db, dummy_image_bytes, tmp_path):
             }
         ]
     })
-    mock_client.models.generate_content.return_value = mock_seg_response
+    mock_client.interactions.create.return_value = mock_seg_response
 
     mock_interaction = MagicMock()
     mock_interaction.output_image = MagicMock(data=dummy_image_bytes)
@@ -499,7 +496,7 @@ def test_ground_wardrobe_pins_vision_and_heuristic(test_db, dummy_image_bytes, t
         "unmodified_subjects_guardrail": "Strictly preserve the man on the right with dark hair.",
     })
     mock_response.usage_metadata = MagicMock(prompt_token_count=120, candidates_token_count=80, total_token_count=200)
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     service = WardrobeService(
         db_manager=test_db,

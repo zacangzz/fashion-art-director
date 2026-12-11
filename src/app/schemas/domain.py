@@ -1,7 +1,11 @@
+"""Pydantic domain schemas and API request/response contracts for the Studio backend."""
+
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.utils.image_signing import build_signed_image_url
 
 
 # ==============================================================================
@@ -49,13 +53,6 @@ class TagChip(BaseModel):
     enabled: bool = True
     locked: bool = False
     isCustom: bool = False
-
-
-class TagStudioState(BaseModel):
-    master_prompt: Optional[str] = None
-    narrative: str = ""
-    categories: Dict[str, List[TagChip]] = Field(default_factory=dict)
-    locked_categories: List[str] = Field(default_factory=list)
 
 
 # For backwards compatibility with any existing tests/code
@@ -259,16 +256,6 @@ class BackgroundListResponse(BaseModel):
     total: int = 0
 
 
-class SpatialStagingParams(BaseModel):
-    subject_x: Optional[float] = 0.5
-    subject_y: Optional[float] = 0.65
-    camera_x: Optional[float] = 0.5
-    camera_y: Optional[float] = 0.9
-    camera_angle: Optional[str] = "facing_window"
-    focal_length_mm: Optional[int] = 35
-    zoom_level: Optional[str] = "environmental"
-
-
 # ==============================================================================
 # Conversation-Based Refinement Models
 # ==============================================================================
@@ -332,10 +319,6 @@ class ConversationResponse(BaseModel):
 
 
 # Legacy Request / Response Models
-class MoodboardAnalysisSchema(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-
 class MoodboardAnalysisResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     moodboard_id: str
@@ -364,19 +347,6 @@ class GenerateBaselinesRequest(BaseModel):
 class GenerateBaselinesResponse(BaseModel):
     moodboard_id: str
     baselines: List[BaselineSummary] = Field(default_factory=list)
-
-
-class ResyncPromptFromLeversRequest(BaseModel):
-    narrative: Optional[str] = ""
-    categories: Optional[Dict[str, Any]] = None
-    previous_master_prompt: Optional[str] = None
-    vision_model: Optional[str] = None
-
-
-class ResyncPromptFromLeversResponse(BaseModel):
-    master_prompt: str
-    narrative: str
-    conflicts: List[PromptConflict] = Field(default_factory=list)
 
 
 class ResyncLeversFromPromptRequest(BaseModel):
@@ -419,6 +389,8 @@ class CheckConflictsResponse(BaseModel):
 
 
 class GenerationRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     moodboard_id: Optional[str] = None
     parent_generation_id: Optional[str] = None
     chips: Optional[List[TagChip]] = Field(default_factory=list)
@@ -511,6 +483,44 @@ class GarmentExtractedDetails(BaseModel):
     style_silhouette: Optional[str] = Field(default=None, description="Fit, silhouette, cut, and vibe")
 
 
+def _populate_card_image_urls(data: object, item_route_prefix: str) -> object:
+    """Returns a shallow copy of card data with signed `/api/images/` URLs populated."""
+    if not isinstance(data, dict):
+        return data
+
+    out = dict(data)
+    item_id = out.get("id", "")
+    if not out.get("image_url"):
+        crop = out.get("cropped_image_path")
+        if crop:
+            out["image_url"] = (
+                crop
+                if (crop.startswith("http://") or crop.startswith("https://") or crop.startswith(item_route_prefix))
+                else build_signed_image_url(crop)
+            )
+        elif item_id:
+            out["image_url"] = f"{item_route_prefix}/items/{item_id}/image"
+        else:
+            out["image_url"] = ""
+
+    if not out.get("upscaled_image_url") and out.get("upscaled_image_path"):
+        up = out["upscaled_image_path"]
+        out["upscaled_image_url"] = (
+            up
+            if (up.startswith("http://") or up.startswith("https://") or up.startswith(item_route_prefix))
+            else build_signed_image_url(up)
+        )
+
+    if not out.get("source_image_url") and out.get("source_image_path"):
+        src = out["source_image_path"]
+        out["source_image_url"] = (
+            src
+            if (src.startswith("http://") or src.startswith("https://") or src.startswith(item_route_prefix))
+            else build_signed_image_url(src)
+        )
+    return out
+
+
 class GarmentCard(BaseModel):
     id: str
     user_id: Optional[str] = None
@@ -536,38 +546,8 @@ class GarmentCard(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def populate_image_urls(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            item_id = data.get("id", "")
-            if not data.get("image_url"):
-                crop = data.get("cropped_image_path")
-                if crop:
-                    data["image_url"] = (
-                        crop
-                        if (crop.startswith("http://") or crop.startswith("https://") or crop.startswith("/api/"))
-                        else f"/api/images/{crop.lstrip('/')}"
-                    )
-                elif item_id:
-                    data["image_url"] = f"/api/wardrobe/items/{item_id}/image"
-                else:
-                    data["image_url"] = ""
-
-            if not data.get("upscaled_image_url") and data.get("upscaled_image_path"):
-                up = data.get("upscaled_image_path")
-                data["upscaled_image_url"] = (
-                    up
-                    if (up.startswith("http://") or up.startswith("https://") or up.startswith("/api/"))
-                    else f"/api/images/{up.lstrip('/')}"
-                )
-
-            if not data.get("source_image_url") and data.get("source_image_path"):
-                src = data.get("source_image_path")
-                data["source_image_url"] = (
-                    src
-                    if (src.startswith("http://") or src.startswith("https://") or src.startswith("/api/"))
-                    else f"/api/images/{src.lstrip('/')}"
-                )
-        return data
+    def populate_image_urls(cls, data: object) -> object:
+        return _populate_card_image_urls(data, "/api/wardrobe")
 
 
 class WardrobeUploadResponse(BaseModel):
@@ -731,38 +711,8 @@ class PropCard(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def populate_prop_image_urls(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            item_id = data.get("id", "")
-            if not data.get("image_url"):
-                crop = data.get("cropped_image_path")
-                if crop:
-                    data["image_url"] = (
-                        crop
-                        if (crop.startswith("http://") or crop.startswith("https://") or crop.startswith("/api/"))
-                        else f"/api/images/{crop.lstrip('/')}"
-                    )
-                elif item_id:
-                    data["image_url"] = f"/api/props/items/{item_id}/image"
-                else:
-                    data["image_url"] = ""
-
-            if not data.get("upscaled_image_url") and data.get("upscaled_image_path"):
-                up = data.get("upscaled_image_path")
-                data["upscaled_image_url"] = (
-                    up
-                    if (up.startswith("http://") or up.startswith("https://") or up.startswith("/api/"))
-                    else f"/api/images/{up.lstrip('/')}"
-                )
-
-            if not data.get("source_image_url") and data.get("source_image_path"):
-                src = data.get("source_image_path")
-                data["source_image_url"] = (
-                    src
-                    if (src.startswith("http://") or src.startswith("https://") or src.startswith("/api/"))
-                    else f"/api/images/{src.lstrip('/')}"
-                )
-        return data
+    def populate_prop_image_urls(cls, data: object) -> object:
+        return _populate_card_image_urls(data, "/api/props")
 
 
 class PropUploadResponse(BaseModel):

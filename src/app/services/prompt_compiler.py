@@ -1,12 +1,11 @@
+"""Prompt compilation utilities for modular category tags, delta edits, inpainting, and refinement."""
+
 from typing import Any, Dict, List, Optional
 from app.utils.prompt_loader import (
     DEFAULT_NEGATIVE_PROMPT,
-    IMAGE_GENERATION_SUFFIX,
     INPAINT_SYSTEM_PROMPT,
     INPAINT_SUFFIX,
     REFINEMENT_SYSTEM_PROMPT,
-    WARDROBE_COMPOSITION_SYSTEM_PROMPT,
-    GARMENT_UPSCALE_SYSTEM_PROMPT,
 )
 from app.utils.image_utils import ASPECT_RATIO_RESOLUTIONS, normalize_interaction_aspect_ratio
 
@@ -52,6 +51,16 @@ class PromptCompiler:
                 if lbl:
                     labels.append(lbl)
         return labels
+
+    @classmethod
+    def _extract_custom_labels(
+        cls,
+        cats: Optional[Dict[str, Any]],
+        custom_tags: Optional[List[str]],
+    ) -> List[str]:
+        custom_labels = [c.strip() for c in (custom_tags or []) if c and str(c).strip()]
+        custom_cat_labels = cls.extract_labels(cats, "custom")
+        return custom_labels + custom_cat_labels
 
     @classmethod
     def get_modified_categories(
@@ -113,9 +122,7 @@ class PromptCompiler:
         lighting_labels = cls.extract_labels(cats, "lighting")
         color_labels = cls.extract_labels(cats, "color_profile")
         mood_labels = cls.extract_labels(cats, "mood_era")
-        custom_labels = [c.strip() for c in (custom_tags or []) if c and c.strip()]
-        custom_cat_labels = cls.extract_labels(cats, "custom")
-        all_custom = custom_labels + custom_cat_labels
+        all_custom = cls._extract_custom_labels(cats, custom_tags)
 
         if subject_labels or wardrobe_labels:
             parts = []
@@ -190,8 +197,11 @@ class PromptCompiler:
             current_narrative=narrative,
             baseline_narrative=baseline_narrative,
         )
+        all_custom = cls._extract_custom_labels(cats, custom_tags)
+        baseline_custom = cls._extract_custom_labels(baseline_categories, None)
+        custom_changed = bool(all_custom and set(all_custom) != set(baseline_custom))
 
-        if not diff["has_changes"]:
+        if not diff["has_changes"] and not custom_changed:
             return (
                 "Visual Continuity: Faithfully preserve the character identity, pose, framing, and environment "
                 "from the input reference image while subtly refining overall render fidelity and atmospheric coherence."
@@ -228,6 +238,9 @@ class PromptCompiler:
                 lbls = cls.extract_labels(cats, key)
                 if lbls:
                     adjustments.append(f"{header}: {prefix}{', '.join(lbls)}")
+
+        if custom_changed:
+            adjustments.append(f"Custom Details: {', '.join(all_custom)}")
 
         if adjustments:
             sections.append(f"Requested Modifications: {'. '.join(adjustments)}.")

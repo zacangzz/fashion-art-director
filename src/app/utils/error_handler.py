@@ -1,72 +1,92 @@
-import logging
+"""HTTP exception mapping for backend domain, storage, and Google GenAI API errors."""
+
 from fastapi import HTTPException, status
+from google.genai import errors as genai_errors
 
-logger = logging.getLogger(__name__)
+from app.utils.logger import get_logger
 
-def parse_and_raise_http_error(exc: Exception, model_name: str = "", context: str = ""):
+logger = get_logger("error_handler")
+
+
+def parse_and_raise_http_error(exc: Exception, model_name: str = "", context: str = "") -> None:
     """
-    Translates raw backend / Google GenAI exceptions into descriptive, user-actionable HTTPExceptions.
+    Translates backend and Google GenAI exceptions into sanitized, user-actionable HTTPExceptions.
+    Full diagnostic details are logged server-side and never leaked to clients.
     """
+    if isinstance(exc, HTTPException):
+        raise exc
+
     err_str = str(exc)
-    logger.error(f"Error in {context}: {err_str}", exc_info=True)
+    logger.error(f"Error in {context or 'service'}: {err_str}", exc_info=True)
 
-    if "404" in err_str or "NOT_FOUND" in err_str:
-        extra_note = ""
-        if "lite" in (model_name or "").lower():
-            extra_note = " Note: Lite image models only support standard 1K resolution."
+    # 1. Typed Google GenAI SDK errors first
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        extra_note = " Note: Lite image models only support standard 1K resolution." if "lite" in (model_name or "").lower() else ""
+        if code == 404:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"AI model '{model_name or 'configured model'}' was not found or is not enabled.{extra_note}",
+            )
+        if code == 401:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Google AI authentication failed. Check server API credentials.",
+            )
+        if code == 403:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission denied for AI model '{model_name or 'configured model'}'.",
+            )
+        if code == 429:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Google AI rate limit or quota exceeded. Please retry shortly.",
+            )
+        if code == 400:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"AI request was rejected as invalid{extra_note}",
+            )
+
+    # 2. Typed Python domain/storage/auth errors
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_str)
+    if isinstance(exc, FileNotFoundError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requested resource not found.")
+    if isinstance(exc, PermissionError):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for this resource.")
+
+    # 3. Fallback status token matching on wrapped/third-party errors without leaking raw trace strings
+    upper_err = err_str.upper()
+    if "NOT_FOUND" in upper_err or "404" in err_str:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"Google AI Model Not Found (404): The model '{model_name}' was not found "
-                f"or is not enabled for your API key. Please check your VISION_MODEL / IMAGEN_MODEL "
-                f"settings in .env and verify model access in Google AI Studio (https://aistudio.google.com).{extra_note} "
-                f"Raw details: {err_str}"
-            ),
+            detail=f"AI model '{model_name or 'configured model'}' was not found or is unavailable.",
         )
-
-    if "401" in err_str or "API_KEY_INVALID" in err_str or "UNAUTHENTICATED" in err_str:
+    if "API_KEY_INVALID" in upper_err or "UNAUTHENTICATED" in upper_err or "401" in err_str:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=(
-                "Google AI Authentication Error (401 Unauthorized): Your GEMINI_API_KEY in .env "
-                "is invalid, expired, or missing. Please verify your API key at https://aistudio.google.com."
-            ),
+            detail="Google AI authentication failed. Check server API credentials.",
         )
-
-    if "403" in err_str or "PERMISSION_DENIED" in err_str:
+    if "PERMISSION_DENIED" in upper_err or "403" in err_str:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Google AI Permission Denied (403 Forbidden): Your API key does not have permission "
-                f"to access model '{model_name}'. Check your project permissions in Google AI Studio. "
-                f"Raw details: {err_str}"
-            ),
+            detail=f"Permission denied for AI model '{model_name or 'configured model'}'.",
         )
-
-    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+    if "RESOURCE_EXHAUSTED" in upper_err or "429" in err_str:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=(
-                "Google AI Quota Exceeded (429 Too Many Requests): Rate limit or quota limit reached "
-                "in Google AI Studio. Please wait a few moments before retrying."
-            ),
+            detail="Google AI rate limit or quota exceeded. Please retry shortly.",
         )
-
-    if "400" in err_str or "INVALID_ARGUMENT" in err_str:
+    if "INVALID_ARGUMENT" in upper_err or "400" in err_str:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Google AI Invalid Request (400 Bad Request): {err_str}",
+            detail="AI request was rejected due to invalid input.",
         )
 
-    if isinstance(exc, FileNotFoundError):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Resource Not Found: {err_str}",
-        )
-
-    # General 502 Bad Gateway
     prefix = f"{context} failed" if context else "Service error"
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail=f"{prefix}: {err_str}",
+        detail=f"{prefix}. Check server logs for details.",
     )

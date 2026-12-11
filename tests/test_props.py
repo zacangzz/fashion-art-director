@@ -30,18 +30,16 @@ def dummy_image_bytes():
 
 
 def test_prop_db_crud(test_db, dummy_image_bytes, tmp_path):
-    item_img = tmp_path / "prop_crop1.png"
-    item_img.write_bytes(dummy_image_bytes)
-
-    source_img = tmp_path / "prop_source1.png"
-    source_img.write_bytes(dummy_image_bytes)
+    storage_svc = StorageService(environment="local", storage_dir=str(tmp_path))
+    item_rel = storage_svc.upload_bytes("local_dev_user", "props/crops", "prop_crop1.png", dummy_image_bytes, "image/png")
+    source_rel = storage_svc.upload_bytes("local_dev_user", "props/sources", "prop_source1.png", dummy_image_bytes, "image/png")
 
     item_data = {
         "id": "prop_test_01",
-        "source_image_path": str(source_img),
+        "source_image_path": source_rel,
         "label": "Nordic Ceramic Vase",
         "category": "decor",
-        "cropped_image_path": str(item_img),
+        "cropped_image_path": item_rel,
         "bbox_json": [0.1, 0.1, 0.6, 0.6],
         "created_at": "2026-09-05T10:00:00Z",
         "scale_preset": "medium",
@@ -101,7 +99,7 @@ def test_prop_service_segmentation_mocked(test_db, dummy_image_bytes, tmp_path):
             }
         ]
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     mock_storage = MagicMock(spec=StorageService)
     mock_storage.upload_bytes.side_effect = lambda *args, **kw: f"mock/{kw.get('filename', 'test.png')}"
@@ -143,7 +141,7 @@ def test_prop_service_single_upload_mocked(test_db, dummy_image_bytes):
         "scale_preset": "small",
         "details": "Minimalist portable smart speaker with metallic mesh grille",
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     mock_storage = MagicMock(spec=StorageService)
     mock_storage.upload_bytes.side_effect = lambda *args, **kw: f"mock/{kw.get('filename', 'test.png')}"

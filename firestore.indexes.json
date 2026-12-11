@@ -65,6 +65,23 @@
         { "fieldPath": "user_id", "order": "ASCENDING" },
         { "fieldPath": "date", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "background_references",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "user_id", "order": "ASCENDING" },
+        { "fieldPath": "deleted_at", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "model_pricing",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "model_name", "order": "ASCENDING" },
+        { "fieldPath": "effective_date", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

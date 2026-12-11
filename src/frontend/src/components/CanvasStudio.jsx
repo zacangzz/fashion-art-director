@@ -17,13 +17,14 @@ import {
   ZoomOut,
   RotateCcw,
 } from 'lucide-react';
-import { inpaintRegion } from '../services/apiClient';
+import { inpaintRegion, buildApiUrl } from '../services/apiClient';
 
 export default function CanvasStudio({
   imageUrl = null,
   generationId = null,
   activeSeed = 4289102,
   aspectRatio = null,
+  imagenModel = null,
   onEditComplete,
   onSwitchToGraph,
   onOpenHistory,
@@ -44,29 +45,33 @@ export default function CanvasStudio({
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef(null);
   const imageElemRef = useRef(null);
+  const prevImageUrlRef = useRef(imageUrl);
 
-  // Load and render background image onto canvas
+  // Reset mask whenever the base image URL changes and sync canvas size if already cached
   useEffect(() => {
-    if (!imageUrl) return;
+    const didImageChange = prevImageUrlRef.current !== imageUrl;
+    prevImageUrlRef.current = imageUrl;
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const width = img.naturalWidth || 1080;
-      const height = img.naturalHeight || 1620;
-
-      const maskCanvas = maskCanvasRef.current;
-      if (maskCanvas) {
-        maskCanvas.width = width;
-        maskCanvas.height = height;
-
-        // Reset mask when base image changes
+    const maskCanvas = maskCanvasRef.current;
+    if (maskCanvas) {
+      if (didImageChange) {
         const maskCtx = maskCanvas.getContext('2d');
-        maskCtx.clearRect(0, 0, width, height);
-        setHasMaskDrawn(false);
+        maskCtx?.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
       }
-    };
-    img.src = imageUrl;
+
+      const img = imageElemRef.current;
+      if (imageUrl && img && img.complete && img.naturalWidth > 0) {
+        const width = img.naturalWidth || 1080;
+        const height = img.naturalHeight || 1620;
+        if (maskCanvas.width !== width || maskCanvas.height !== height) {
+          maskCanvas.width = width;
+          maskCanvas.height = height;
+        }
+      }
+    }
+    if (didImageChange) {
+      setHasMaskDrawn(false);
+    }
   }, [imageUrl]);
 
   // Coordinate helper: maps viewport mouse client coordinates to canvas internal pixel coordinates
@@ -205,7 +210,10 @@ export default function CanvasStudio({
   // Get source image as Blob
   const getSourceImageBlob = async () => {
     if (!imageUrl) return null;
-    const res = await fetch(imageUrl);
+    const res = await fetch(buildApiUrl(imageUrl));
+    if (!res.ok) {
+      throw new Error(`Failed to fetch source image (${res.status})`);
+    }
     return res.blob();
   };
 
@@ -240,6 +248,7 @@ export default function CanvasStudio({
         prompt: prompt.trim(),
         seed: activeSeed,
         aspectRatio: aspectRatio || undefined,
+        imagenModel: imagenModel || undefined,
       });
 
       if (onEditComplete) {
@@ -253,6 +262,15 @@ export default function CanvasStudio({
       setErrorMessage(err.message || 'Inpaint edit failed. Please check your prompt and try again.');
     } finally {
       setIsInpainting(false);
+    }
+  };
+
+  const handlePromptKeyDown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (!isInpainting) {
+        handleApplyEdit();
+      }
     }
   };
 
@@ -417,7 +435,7 @@ export default function CanvasStudio({
             >
               <img
                 ref={imageElemRef}
-                src={imageUrl}
+                src={buildApiUrl(imageUrl)}
                 alt="Studio inpaint reference background"
                 className="canvas-layer canvas-layer-bg"
                 crossOrigin="anonymous"
@@ -426,7 +444,7 @@ export default function CanvasStudio({
                   const width = img.naturalWidth || 1080;
                   const height = img.naturalHeight || 1620;
                   const maskCanvas = maskCanvasRef.current;
-                  if (maskCanvas) {
+                  if (maskCanvas && (maskCanvas.width !== width || maskCanvas.height !== height)) {
                     maskCanvas.width = width;
                     maskCanvas.height = height;
                   }
@@ -504,6 +522,7 @@ export default function CanvasStudio({
               placeholder="Describe only the change inside the painted region (e.g., 'replace with gold embroidery pattern and metallic sheen')..."
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={handlePromptKeyDown}
               disabled={isInpainting}
             />
           </div>

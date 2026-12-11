@@ -40,6 +40,7 @@ export function useRefinementStudio({ imagenModel, aspectRatio, onAspectRatioCha
         perspective_mode: bgOptions.perspective_mode || undefined,
         depth_of_field: bgOptions.depth_of_field || undefined,
         lighting_mode: bgOptions.lighting_mode || undefined,
+        spatial_staging: bgOptions.spatial_staging || undefined,
       };
 
       const result = await refineGeneration(payload);
@@ -134,6 +135,9 @@ export function useRefinementStudio({ imagenModel, aspectRatio, onAspectRatioCha
       resolution: result.resolution || getBaseResolution(effRatio),
     };
     setGenerationResult(nextGen);
+    if (result.seed !== undefined && result.seed !== null) {
+      setActiveSeed(result.seed);
+    }
 
     if (result.aspect_ratio && onAspectRatioChange) {
       onAspectRatioChange(result.aspect_ratio);

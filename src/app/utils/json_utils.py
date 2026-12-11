@@ -1,3 +1,5 @@
+"""JSON sanitization, safe parsing, and recursive empty-section pruning helpers."""
+
 import json
 from typing import Any, Optional
 

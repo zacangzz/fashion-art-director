@@ -850,7 +850,7 @@ Do not include any markdown or explanations outside the JSON array.
 `GenerationService.inpaint_region` executes localized inpainting on user-painted or auto-masked regions. It supplies the source image and binary mask (`#FFFFFF` = edit, `#000000` = preserve) to Gemini, strictly enforcing pixel preservation outside the mask boundary.
 
 * **API Method**: `client.models.generate_content`
-* **Target Model**: `gemini-3-pro-image` (Configured via `settings.INPAINT_MODEL`)
+* **Target Model**: `gemini-nano-banana-3` (Configured via `settings.IMAGEN_MODEL`)
 * **Configuration**: `types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"], image_config=types.ImageConfig(aspect_ratio=...))`
 * **Source Files**: `src/app/prompts/inpaint_system.txt`, `src/app/prompts/inpaint_suffix.txt`
 

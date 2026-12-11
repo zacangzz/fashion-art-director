@@ -1,3 +1,5 @@
+"""Image processing utilities for sRGB standardization, resizing, mask analysis, and API payload encoding."""
+
 import io
 import base64
 import hashlib
@@ -22,58 +24,60 @@ def get_standard_srgb_profile_bytes() -> bytes:
     return _CACHED_SRGB_PROFILE_BYTES
 
 
+def convert_pil_to_srgb(pil_img: Image.Image) -> Image.Image:
+    """Converts a PIL Image into calibrated sRGB color space in-memory without re-encoding."""
+    existing_icc = pil_img.info.get("icc_profile")
+    srgb_bytes = get_standard_srgb_profile_bytes()
+
+    if pil_img.mode not in ("RGB", "RGBA"):
+        pil_img = pil_img.convert("RGB")
+
+    if existing_icc and srgb_bytes and existing_icc != srgb_bytes:
+        try:
+            in_profile = ImageCms.ImageCmsProfile(io.BytesIO(existing_icc))
+            out_profile = ImageCms.ImageCmsProfile(io.BytesIO(srgb_bytes))
+            transform = ImageCms.buildTransform(in_profile, out_profile, "RGB", "RGB")
+            if pil_img.mode == "RGBA":
+                r, g, b, a = pil_img.split()
+                rgb = ImageCms.applyTransform(Image.merge("RGB", (r, g, b)), transform)
+                r2, g2, b2 = rgb.split()
+                pil_img = Image.merge("RGBA", (r2, g2, b2, a))
+            else:
+                pil_img = ImageCms.applyTransform(pil_img, transform)
+        except Exception:
+            pass
+    return pil_img
+
+
 def standardize_image_to_srgb(
     image_bytes: bytes,
     target_format: str = "PNG",
 ) -> bytes:
     """
     Standardizes image bytes to calibrated sRGB color space with an explicit embedded ICC profile chunk.
-    If the image has an existing wide-gamut profile (e.g. Display P3, Adobe RGB), it transforms
-    the pixel channels accurately into sRGB without clipping or color distortion.
     """
     if not image_bytes or image_bytes.startswith(b"%PDF"):
         return image_bytes
 
     try:
-        pil_img = Image.open(io.BytesIO(image_bytes))
-        existing_icc = pil_img.info.get("icc_profile")
-        srgb_bytes = get_standard_srgb_profile_bytes()
+        with Image.open(io.BytesIO(image_bytes)) as opened_img:
+            pil_img = convert_pil_to_srgb(opened_img)
+            eff_format = target_format.upper()
+            if eff_format not in ("PNG", "WEBP", "JPEG"):
+                eff_format = "PNG"
 
-        # Convert non-standard modes to RGB/RGBA
-        if pil_img.mode not in ("RGB", "RGBA"):
-            pil_img = pil_img.convert("RGB")
+            buf = io.BytesIO()
+            save_kwargs: Dict[str, Any] = {"format": eff_format}
+            srgb_bytes = get_standard_srgb_profile_bytes()
+            if srgb_bytes:
+                save_kwargs["icc_profile"] = srgb_bytes
+            if eff_format == "WEBP":
+                save_kwargs["lossless"] = True
+            elif eff_format == "JPEG" and pil_img.mode == "RGBA":
+                pil_img = pil_img.convert("RGB")
 
-        # If image contains an embedded profile that differs from sRGB, transform color values
-        if existing_icc and srgb_bytes and existing_icc != srgb_bytes:
-            try:
-                in_profile = ImageCms.ImageCmsProfile(io.BytesIO(existing_icc))
-                out_profile = ImageCms.ImageCmsProfile(io.BytesIO(srgb_bytes))
-                transform = ImageCms.buildTransform(in_profile, out_profile, "RGB", "RGB")
-                if pil_img.mode == "RGBA":
-                    r, g, b, a = pil_img.split()
-                    rgb = Image.merge("RGB", (r, g, b))
-                    rgb = ImageCms.applyTransform(rgb, transform)
-                    r2, g2, b2 = rgb.split()
-                    pil_img = Image.merge("RGBA", (r2, g2, b2, a))
-                else:
-                    pil_img = ImageCms.applyTransform(pil_img, transform)
-            except Exception:
-                pass
-
-        eff_format = target_format.upper()
-        if eff_format not in ("PNG", "WEBP", "JPEG"):
-            eff_format = "PNG"
-
-        buf = io.BytesIO()
-        save_kwargs: Dict[str, Any] = {"format": eff_format}
-        if srgb_bytes:
-            save_kwargs["icc_profile"] = srgb_bytes
-
-        if eff_format == "WEBP":
-            save_kwargs["lossless"] = True
-
-        pil_img.save(buf, **save_kwargs)
-        return buf.getvalue()
+            pil_img.save(buf, **save_kwargs)
+            return buf.getvalue()
     except Exception:
         return image_bytes
 
@@ -90,6 +94,20 @@ ASPECT_RATIO_RESOLUTIONS: Dict[str, tuple[int, int]] = {
     "4:3": (3840, 2880),
     "1.8:1": (3840, 2133),
     "1.85:1": (3840, 2075),
+}
+
+ASPECT_RATIO_VALUES: Dict[str, float] = {
+    "1:1": 1.0,
+    "16:9": 16 / 9,
+    "9:16": 9 / 16,
+    "21:9": 21 / 9,
+    "2:3": 2 / 3,
+    "3:2": 3 / 2,
+    "4:5": 4 / 5,
+    "5:4": 5 / 4,
+    "3:4": 3 / 4,
+    "4:3": 4 / 3,
+    "1.8:1": 1.8,
 }
 
 VALID_INTERACTION_ASPECT_RATIOS = {
@@ -143,20 +161,7 @@ def detect_closest_aspect_ratio(width: int, height: int) -> str:
     if not width or not height or height <= 0:
         return "2:3"
     target_ratio = width / height
-    ratios = {
-        "1:1": 1.0,
-        "16:9": 16 / 9,
-        "9:16": 9 / 16,
-        "21:9": 21 / 9,
-        "2:3": 2 / 3,
-        "3:2": 3 / 2,
-        "4:5": 4 / 5,
-        "5:4": 5 / 4,
-        "3:4": 3 / 4,
-        "4:3": 4 / 3,
-        "1.8:1": 1.8,
-    }
-    return min(ratios.keys(), key=lambda k: abs(ratios[k] - target_ratio))
+    return min(ASPECT_RATIO_VALUES.keys(), key=lambda k: abs(ASPECT_RATIO_VALUES[k] - target_ratio))
 
 
 def conform_uploaded_image(
@@ -165,92 +170,60 @@ def conform_uploaded_image(
     max_dimension: int = 5504,
 ) -> tuple[bytes, str, int, int]:
     """
-    Standardizes an uploaded photo using Pillow:
-    1. Standardizes gamut to calibrated sRGB via ImageCms before processing.
-    2. Detects closest preset aspect ratio (or uses custom).
-    3. Proportionally downscales oversized images (> max_dimension) via Image.Resampling.LANCZOS without cropping.
-    4. Conforms image to exact aspect ratio canvas via Smart Canvas Fit (subtle ambient edge extension),
-       ensuring 100% of original photo content is preserved without cropping or black bars.
-    5. Attaches calibrated sRGB color profile and returns (png_bytes, aspect_ratio, width, height).
+    Standardizes an uploaded photo to calibrated sRGB, downscales oversized dimensions,
+    applies Smart Canvas Fit ambient edge extension when needed, and encodes once as PNG.
     """
     if not image_bytes:
         return image_bytes, "2:3", 0, 0
 
-    # Ensure input image has true sRGB pixel values before resizing or canvas fitting
-    image_bytes = standardize_image_to_srgb(image_bytes, target_format="PNG")
+    with Image.open(io.BytesIO(image_bytes)) as opened_img:
+        pil_img = convert_pil_to_srgb(opened_img)
 
-    pil_img = Image.open(io.BytesIO(image_bytes))
-    if pil_img.mode not in ("RGB", "RGBA"):
-        pil_img = pil_img.convert("RGB")
-
-    w, h = pil_img.size
-    eff_aspect = custom_aspect_ratio or detect_closest_aspect_ratio(w, h)
-
-    # 1. Proportionally downscale oversized images to 4K max bounds without cropping
-    if w > max_dimension or h > max_dimension:
-        pil_img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
         w, h = pil_img.size
+        eff_aspect = custom_aspect_ratio or detect_closest_aspect_ratio(w, h)
 
-    # 2. Compute target aspect ratio
-    ratio_lookup = {
-        "1:1": 1.0,
-        "16:9": 16 / 9,
-        "9:16": 9 / 16,
-        "21:9": 21 / 9,
-        "2:3": 2 / 3,
-        "3:2": 3 / 2,
-        "4:5": 4 / 5,
-        "5:4": 5 / 4,
-        "3:4": 3 / 4,
-        "4:3": 4 / 3,
-        "1.8:1": 1.8,
-    }
-    target_ratio = ratio_lookup.get(eff_aspect, w / h if h > 0 else 1.0)
-    current_ratio = w / h if h > 0 else 1.0
+        if w > max_dimension or h > max_dimension:
+            pil_img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+            w, h = pil_img.size
 
-    # 3. If aspect ratio differs by more than 0.5%, perform Smart Canvas Fit
-    if abs(current_ratio - target_ratio) > 0.005:
-        if current_ratio > target_ratio:
-            # Image is wider than target ratio: width stays, height expands
-            canvas_w = w
-            canvas_h = round(w / target_ratio)
-            x_offset = 0
-            y_offset = (canvas_h - h) // 2
+        target_ratio = ASPECT_RATIO_VALUES.get(eff_aspect, w / h if h > 0 else 1.0)
+        current_ratio = w / h if h > 0 else 1.0
+
+        if abs(current_ratio - target_ratio) > 0.005:
+            if current_ratio > target_ratio:
+                canvas_w = w
+                canvas_h = round(w / target_ratio)
+                x_offset = 0
+                y_offset = (canvas_h - h) // 2
+            else:
+                canvas_h = h
+                canvas_w = round(h * target_ratio)
+                x_offset = (canvas_w - w) // 2
+                y_offset = 0
+
+            bg = pil_img.resize((canvas_w, canvas_h), Image.Resampling.BILINEAR)
+            blur_rad = max(15, min(canvas_w, canvas_h) // 30)
+            bg = bg.filter(ImageFilter.GaussianBlur(radius=blur_rad))
+
+            if pil_img.mode == "RGBA":
+                bg.paste(pil_img, (x_offset, y_offset), pil_img)
+            else:
+                bg.paste(pil_img, (x_offset, y_offset))
+
+            conformed_img = bg
+            final_w, final_h = canvas_w, canvas_h
         else:
-            # Image is taller than target ratio: height stays, width expands
-            canvas_h = h
-            canvas_w = round(h * target_ratio)
-            x_offset = (canvas_w - w) // 2
-            y_offset = 0
+            conformed_img = pil_img
+            final_w, final_h = w, h
 
-        # Create blurred ambient background from original image
-        bg = pil_img.resize((canvas_w, canvas_h), Image.Resampling.BILINEAR)
-        blur_rad = max(15, min(canvas_w, canvas_h) // 30)
-        bg = bg.filter(ImageFilter.GaussianBlur(radius=blur_rad))
+        buf = io.BytesIO()
+        save_kwargs: Dict[str, Any] = {"format": "PNG"}
+        srgb_bytes = get_standard_srgb_profile_bytes()
+        if srgb_bytes:
+            save_kwargs["icc_profile"] = srgb_bytes
 
-        # Paste uncropped original photo in center
-        if pil_img.mode == "RGBA":
-            bg.paste(pil_img, (x_offset, y_offset), pil_img)
-        else:
-            bg.paste(pil_img, (x_offset, y_offset))
-
-        conformed_img = bg
-        final_w, final_h = canvas_w, canvas_h
-    else:
-        conformed_img = pil_img
-        final_w, final_h = w, h
-
-    # 4. Standardize to sRGB with ICC profile
-    buf = io.BytesIO()
-    save_kwargs: Dict[str, Any] = {"format": "PNG"}
-    srgb_bytes = get_standard_srgb_profile_bytes()
-    if srgb_bytes:
-        save_kwargs["icc_profile"] = srgb_bytes
-
-    conformed_img.save(buf, **save_kwargs)
-    conformed_bytes = buf.getvalue()
-
-    return conformed_bytes, eff_aspect, final_w, final_h
+        conformed_img.save(buf, **save_kwargs)
+        return buf.getvalue(), eff_aspect, final_w, final_h
 
 
 def normalize_interaction_aspect_ratio(aspect_ratio: Optional[str]) -> str:
@@ -291,20 +264,17 @@ def optimize_reference_image(
         if eff_format not in ("PNG", "WEBP", "JPEG"):
             eff_format = "PNG"
 
-        # Standardize gamut to calibrated sRGB first (ImageCms transform + sRGB profile)
-        standardized_bytes = standardize_image_to_srgb(image_bytes, target_format=eff_format)
-        pil_img = Image.open(io.BytesIO(standardized_bytes))
-        orig_w, orig_h = pil_img.size
+        with Image.open(io.BytesIO(image_bytes)) as opened_img:
+            pil_img = convert_pil_to_srgb(opened_img)
+            orig_w, orig_h = pil_img.size
+            if orig_w > max_dimension or orig_h > max_dimension:
+                pil_img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
-        needs_resize = orig_w > max_dimension or orig_h > max_dimension
-        if needs_resize:
-            pil_img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
             save_kwargs: Dict[str, Any] = {"format": eff_format}
             srgb_bytes = get_standard_srgb_profile_bytes()
             if srgb_bytes:
                 save_kwargs["icc_profile"] = srgb_bytes
-
             if eff_format == "WEBP":
                 save_kwargs["lossless"] = True
             elif eff_format == "JPEG":
@@ -313,12 +283,7 @@ def optimize_reference_image(
                 save_kwargs["quality"] = quality
 
             pil_img.save(buf, **save_kwargs)
-            final_bytes = buf.getvalue()
-        else:
-            final_bytes = standardized_bytes
-
-        mime = f"image/{eff_format.lower()}"
-        return final_bytes, mime
+            return buf.getvalue(), f"image/{eff_format.lower()}"
     except Exception:
         return image_bytes, detect_image_mime_type(image_bytes)
 
@@ -434,39 +399,46 @@ def analyze_mask_bytes(mask_bytes: bytes) -> Dict[str, Any]:
     bounding box coordinates, normalized bounding box, centroid, and SHA-256 hash.
     """
     sha256_hash = hashlib.sha256(mask_bytes).hexdigest()
-    mask_img = Image.open(io.BytesIO(mask_bytes))
-    width, height = mask_img.size
-    total_pixels = width * height
+    with Image.open(io.BytesIO(mask_bytes)) as mask_img:
+        width, height = mask_img.size
+        total_pixels = width * height
 
-    gray_mask = mask_img.convert("L")
-    binary_mask = gray_mask.point(lambda p: 255 if p > 127 else 0)
-    raw_bbox = binary_mask.getbbox()
+        gray_mask = mask_img.convert("L")
+        binary_mask = gray_mask.point(lambda p: 255 if p > 127 else 0)
+        raw_bbox = binary_mask.getbbox()
+        masked_pixels = int(binary_mask.histogram()[255]) if raw_bbox is not None else 0
 
-    bounding_box = None
-    norm_bounding_box = None
-    centroid = None
-    masked_pixels = 0
+        bounding_box = None
+        norm_bounding_box = None
+        centroid = None
 
-    if raw_bbox is not None:
-        min_x, min_y, max_x_excl, max_y_excl = raw_bbox
-        max_x = max_x_excl - 1
-        max_y = max_y_excl - 1
+        if raw_bbox is not None and masked_pixels > 0:
+            min_x, min_y, max_x_excl, max_y_excl = raw_bbox
+            max_x = max_x_excl - 1
+            max_y = max_y_excl - 1
+            crop_w = max_x_excl - min_x
+            crop_h = max_y_excl - min_y
 
-        pixels = list(binary_mask.get_flattened_data()) if hasattr(binary_mask, "get_flattened_data") else list(binary_mask.getdata())
-        masked_indices = [i for i, val in enumerate(pixels) if val > 0]
-        masked_pixels = len(masked_indices)
+            cropped = binary_mask.crop(raw_bbox)
+            row_bytes = cropped.tobytes()
+            col_bytes = cropped.transpose(Image.Transpose.TRANSPOSE).tobytes()
 
-        if masked_pixels > 0:
-            sum_x = sum(idx % width for idx in masked_indices)
-            sum_y = sum(idx // width for idx in masked_indices)
+            sum_y = sum(
+                (min_y + ry) * row_bytes[ry * crop_w : (ry + 1) * crop_w].count(255)
+                for ry in range(crop_h)
+            )
+            sum_x = sum(
+                (min_x + rx) * col_bytes[rx * crop_h : (rx + 1) * crop_h].count(255)
+                for rx in range(crop_w)
+            )
 
             bounding_box = {
                 "min_x": int(min_x),
                 "min_y": int(min_y),
                 "max_x": int(max_x),
                 "max_y": int(max_y),
-                "width": int(max_x - min_x + 1),
-                "height": int(max_y - min_y + 1),
+                "width": int(crop_w),
+                "height": int(crop_h),
             }
             norm_bounding_box = {
                 "min_x": round(min_x / width, 4),

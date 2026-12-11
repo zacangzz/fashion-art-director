@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv package manager from official image
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /uvx /bin/
 
 WORKDIR /app
 
@@ -31,11 +31,15 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
-# Copy application source code
-COPY src/ /app/src/
+# Copy backend application source code only (do not ship frontend raw sources)
+COPY src/app/ /app/src/app/
 
 # Copy compiled frontend SPA from Stage 1 into the location expected by main.py
 COPY --from=frontend-builder /build/dist /app/src/frontend/dist
+
+# Run container as non-root user
+RUN useradd --create-home --shell /bin/bash appuser && chown -R appuser:appuser /app
+USER appuser
 
 # Configure runtime environment variables
 ENV PYTHONUNBUFFERED=1
@@ -46,5 +50,5 @@ ENV ENVIRONMENT=production
 
 EXPOSE 8080
 
-# Launch FastAPI app with Uvicorn on Cloud Run default port
-CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# Launch FastAPI app with Uvicorn respecting Cloud Run $PORT
+CMD ["sh", "-c", "/app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

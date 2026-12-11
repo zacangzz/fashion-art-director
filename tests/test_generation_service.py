@@ -12,7 +12,7 @@ from app.services.generation_service import (
     compile_delta_prompt,
     get_modified_categories,
 )
-from app.services.image_generator import ImageGenerator
+from app.services.image_generator import ImageGenerator, ImageGenerationResult
 from app.services.storage_service import StorageService
 from app.db.database import FirestoreManager
 from fake_firestore import FakeFirestoreClient
@@ -689,8 +689,10 @@ def test_compose_wardrobe_legacy_upload_on_the_fly_fallback_and_locks(tmp_path):
     }
 
     image_generator = MagicMock()
-    image_generator.generate.return_value = create_dummy_png_bytes(1651, 2064)
-    image_generator.last_call_metrics = {"cost_usd": 0.04, "total_token_count": 500}
+    image_generator.generate_with_metrics.return_value = ImageGenerationResult(
+        image_bytes=create_dummy_png_bytes(1651, 2064),
+        metrics={"cost_usd": 0.04, "total_token_count": 500},
+    )
 
     service = GenerationService(
         db_manager=db_mgr,
@@ -711,7 +713,7 @@ def test_compose_wardrobe_legacy_upload_on_the_fly_fallback_and_locks(tmp_path):
     assert "Master scene: extreme worm's-eye view" in updated_parent["compiled_prompt"]
 
     # 2. Inspect prompt passed to image_generator
-    call_args = image_generator.generate.call_args.kwargs
+    call_args = image_generator.generate_with_metrics.call_args.kwargs
     prompt_text = call_args["prompt"]
     # For upload lineages, verbose scene anchor is suppressed and clean master canvas lock is injected
     assert "ORIGINAL BASE SCENE REFERENCE" not in prompt_text
@@ -863,8 +865,10 @@ def test_compose_wardrobe_ai_baseline_retains_scene_anchor(tmp_path):
     )
 
     image_generator = MagicMock()
-    image_generator.generate.return_value = create_dummy_png_bytes(1024, 1536)
-    image_generator.last_call_metrics = {"cost_usd": 0.04, "total_token_count": 500}
+    image_generator.generate_with_metrics.return_value = ImageGenerationResult(
+        image_bytes=create_dummy_png_bytes(1024, 1536),
+        metrics={"cost_usd": 0.04, "total_token_count": 500},
+    )
 
     service = GenerationService(
         db_manager=db_mgr,
@@ -878,7 +882,7 @@ def test_compose_wardrobe_ai_baseline_retains_scene_anchor(tmp_path):
         user_id="test_user",
     )
 
-    call_args = image_generator.generate.call_args.kwargs
+    call_args = image_generator.generate_with_metrics.call_args.kwargs
     prompt_text = call_args["prompt"]
     # AI baseline: ORIGINAL BASE SCENE REFERENCE is suppressed to prevent text-to-image cross-attention override
     assert "ORIGINAL BASE SCENE REFERENCE" not in prompt_text
@@ -957,8 +961,10 @@ def test_compose_wardrobe_multi_turn_upload_lineage_suppresses_scene_anchor(tmp_
     )
 
     image_generator = MagicMock()
-    image_generator.generate.return_value = create_dummy_png_bytes(1651, 2064)
-    image_generator.last_call_metrics = {"cost_usd": 0.04, "total_token_count": 500}
+    image_generator.generate_with_metrics.return_value = ImageGenerationResult(
+        image_bytes=create_dummy_png_bytes(1651, 2064),
+        metrics={"cost_usd": 0.04, "total_token_count": 500},
+    )
 
     service = GenerationService(
         db_manager=db_mgr,
@@ -973,12 +979,12 @@ def test_compose_wardrobe_multi_turn_upload_lineage_suppresses_scene_anchor(tmp_
         user_id="test_user",
     )
 
-    call_args = image_generator.generate.call_args.kwargs
+    call_args = image_generator.generate_with_metrics.call_args.kwargs
     prompt_text = call_args["prompt"]
     # Turn 2 lineage traces up to gen_upload_root -> must suppress scene anchor and keep invariance lock
     assert "ORIGINAL BASE SCENE REFERENCE" not in prompt_text
     assert "Master Photographic Canvas Lock" in prompt_text
-    assert "PROGRESSIVE STYLING TURN #2 CHROMATIC ANCHOR" in prompt_text
+    assert "PROGRESSIVE STYLING TURN #2 CHROMATIC & BASELINE ANCHOR" in prompt_text
     assert "35mm" not in prompt_text
 
 

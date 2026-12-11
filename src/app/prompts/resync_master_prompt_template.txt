@@ -1,4 +1,4 @@
-The user has updated the visual direction (prompt or visual lever tags) for this scene. Re-harmonize and update the Master Generation Prompt and 9-category visual levers accordingly for Google's multimodal Gemini Image models ("Nano Banana" / gemini-3.1-flash-image family).
+The user has updated the visual direction (prompt or visual lever tags) for this scene. Re-harmonize and update the Master Generation Prompt and 9-category visual levers accordingly for Google's multimodal Gemini Image models ("Nano Banana 3" / gemini-nano-banana-3 family).
 
 <master_prompt>
 {PREVIOUS_MASTER_PROMPT}

@@ -5,7 +5,7 @@ caches rates in Firestore collection `currency_rates`, and provides reliable rat
 """
 
 from datetime import datetime, timezone
-import math
+import threading
 from typing import Any, Dict, Optional
 import httpx
 
@@ -19,6 +19,7 @@ USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36
 
 # Fast in-memory cache: date_str -> rate
 _RATE_CACHE: Dict[str, float] = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def get_today_iso_date() -> str:
@@ -70,8 +71,9 @@ def get_daily_exchange_rate(
     date_key = target_date or get_today_iso_date()
 
     # 1. In-memory cache
-    if date_key in _RATE_CACHE:
-        return _RATE_CACHE[date_key]
+    with _CACHE_LOCK:
+        if date_key in _RATE_CACHE:
+            return _RATE_CACHE[date_key]
 
     # 2. Firestore document lookup
     if db is not None:
@@ -81,7 +83,8 @@ def get_daily_exchange_rate(
                 d_data = doc.to_dict()
                 rate = float(d_data.get("rate") or 0.0)
                 if rate > 0:
-                    _RATE_CACHE[date_key] = rate
+                    with _CACHE_LOCK:
+                        _RATE_CACHE[date_key] = rate
                     return rate
         except Exception as err:
             logger.debug(f"Firestore currency rate lookup error for {date_key}: {err}")
@@ -90,7 +93,8 @@ def get_daily_exchange_rate(
     if not target_date or target_date == get_today_iso_date():
         live_rate = fetch_live_usd_sgd_rate()
         if live_rate and live_rate > 0:
-            _RATE_CACHE[date_key] = live_rate
+            with _CACHE_LOCK:
+                _RATE_CACHE[date_key] = live_rate
             if db is not None:
                 try:
                     now_iso = datetime.now(timezone.utc).isoformat()
@@ -108,12 +112,12 @@ def get_daily_exchange_rate(
                     logger.warning(f"Failed to write currency rate to Firestore: {err}")
             return live_rate
 
-    # 4. Fallback to any recent rate in cache
-    if _RATE_CACHE:
-        latest_cached = list(_RATE_CACHE.values())[-1]
-        return latest_cached
+    # 4. Fallback to the chronologically latest cached rate in memory
+    with _CACHE_LOCK:
+        if _RATE_CACHE:
+            return _RATE_CACHE[max(_RATE_CACHE)]
 
-    # 5. Fallback to latest record in DB
+    # 5. Fallback to latest record in DB (do not cache stale historical rate under today's key)
     if db is not None:
         try:
             docs = list(
@@ -125,7 +129,6 @@ def get_daily_exchange_rate(
             if docs:
                 r_val = float(docs[0].to_dict().get("rate") or 0.0)
                 if r_val > 0:
-                    _RATE_CACHE[date_key] = r_val
                     return r_val
         except Exception:
             pass
@@ -138,7 +141,13 @@ def sync_daily_exchange_rate(db: Optional[Any] = None) -> Dict[str, Any]:
     Syncs today's USD to SGD rate into Firestore and updates memory cache.
     """
     today_date = get_today_iso_date()
-    rate = fetch_live_usd_sgd_rate() or get_daily_exchange_rate(today_date, db=db)
+    live_rate = fetch_live_usd_sgd_rate()
+    if live_rate and live_rate > 0:
+        rate = live_rate
+        source = "yahoo_finance"
+    else:
+        rate = get_daily_exchange_rate(today_date, db=db)
+        source = "fallback"
     now_iso = datetime.now(timezone.utc).isoformat()
 
     record = {
@@ -147,10 +156,12 @@ def sync_daily_exchange_rate(db: Optional[Any] = None) -> Dict[str, Any]:
         "from_currency": "USD",
         "to_currency": "SGD",
         "rate": round(rate, 4),
-        "source": "yahoo_finance",
+        "source": source,
         "fetched_at": now_iso,
     }
-    _RATE_CACHE[today_date] = record["rate"]
+    if live_rate and live_rate > 0:
+        with _CACHE_LOCK:
+            _RATE_CACHE[today_date] = record["rate"]
 
     if db is not None:
         try:

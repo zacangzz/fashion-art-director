@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Upload,
   X,
@@ -48,6 +48,27 @@ export default function MoodboardUploader({
   const [detectedRatio, setDetectedRatio] = useState('1:1');
   const [chosenRatio, setChosenRatio] = useState('1:1');
   const [directUploadError, setDirectUploadError] = useState(null);
+  const [filePreviewUrls, setFilePreviewUrls] = useState([]);
+
+  useEffect(() => {
+    const urls = files.map((file) =>
+      file?.type === 'application/pdf' ? null : URL.createObjectURL(file)
+    );
+    setFilePreviewUrls(urls);
+    return () => {
+      urls.forEach((u) => {
+        if (u) URL.revokeObjectURL(u);
+      });
+    };
+  }, [files]);
+
+  useEffect(() => {
+    return () => {
+      if (directPreviewUrl) {
+        URL.revokeObjectURL(directPreviewUrl);
+      }
+    };
+  }, [directPreviewUrl]);
 
   const handleDirectFileSelected = (file) => {
     setDirectUploadError(null);
@@ -114,12 +135,12 @@ export default function MoodboardUploader({
       setUploadError('Only PNG, JPEG, WebP, and PDF files are allowed.');
     }
 
-    const combined = [...files, ...validFiles].slice(0, 5);
-    if (combined.length > 5) {
+    const merged = [...files, ...validFiles];
+    if (merged.length > 5) {
       setUploadError('Maximum of 5 files can be analyzed at once.');
     }
 
-    onFilesChange(combined);
+    onFilesChange(merged.slice(0, 5));
   };
 
   const handleDrop = (e) => {
@@ -180,6 +201,7 @@ export default function MoodboardUploader({
             style={{ display: 'none' }}
             onChange={(e) => {
               if (e.target.files) handleFilesAdded(e.target.files);
+              e.target.value = '';
             }}
           />
 
@@ -199,7 +221,7 @@ export default function MoodboardUploader({
           <div className="file-preview-grid">
             {files.map((file, idx) => {
               const isPdf = file.type === 'application/pdf';
-              const previewUrl = isPdf ? null : URL.createObjectURL(file);
+              const previewUrl = isPdf ? null : filePreviewUrls[idx];
 
               return (
                 <div key={`${file.name}-${idx}`} className="file-preview-item">
@@ -208,9 +230,9 @@ export default function MoodboardUploader({
                       <FileText size={20} />
                       <span className="file-name">{file.name}</span>
                     </div>
-                  ) : (
+                  ) : previewUrl ? (
                     <img src={previewUrl} alt={file.name} className="image-preview-thumb" />
-                  )}
+                  ) : null}
 
                   <button
                     type="button"
@@ -328,6 +350,7 @@ export default function MoodboardUploader({
                 if (e.target.files && e.target.files.length > 0) {
                   handleDirectFileSelected(e.target.files[0]);
                 }
+                e.target.value = '';
               }}
             />
             <div className="dropzone-icon">

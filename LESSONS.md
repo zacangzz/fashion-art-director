@@ -154,3 +154,13 @@
 * **Best Practice**:
   * **Additive Extension First**: Introduce new atomic UI primitive classes (`.btn-primitive`, `.modal-*`, `.badge-*`, `.card-*`) alongside existing component styles.
   * **Component-by-Component Migration**: Migrate JSX components to use shared UI primitives in synchronized passes, only pruning legacy classes once zero JSX files reference them.
+
+---
+
+## Gemini 4 & Nano Banana 3 Migration
+
+### 13. Gemini 4 Hydrogen & Nano Banana 3 API Rules (`google-genai >= 3.8.0`)
+* **SDK & `v1` vs `v1beta`**: `google-genai >= 3.0.0` defaults to stable `v1` (`v1` `GenerationConfig` drops `temperature`, `top_p`, and `top_k`). Core `1K`/`2K`/`4K` generation on `gemini-nano-banana-3` works on `v1`, while `8K`, `background="transparent"`, `mime_type="image/png"`, `image_config.task`, and hard-mask `annotations` require `v1beta`.
+* **Gemini 4 Hydrogen (`gemini-4-hydrogen`)**: Supports `thinking_level` values `"low"`, `"medium"`, `"high"` (default), and `"xhigh"`, and rejects `"minimal"`. Vision analysis calls in this repo use `thinking_level="low"` and omit `temperature`.
+* **Nano Banana 3 (`gemini-nano-banana-3`)**: Paid tier only. Supports `1K`, `2K`, `4K`, and `8K` (clamp `512px`/`0.5K` to `1K`). Omit `max_output_tokens`, and do **not** send `thinking_level="low"` (NB3 rejects `"low"` with `400 INVALID_ARGUMENT`; valid values are `"minimal"`, `"medium"`, and `"high"`).
+* **Interactions Usage Fields**: `client.interactions.create()` reports token usage under `usage.total_input_tokens`, `usage.total_output_tokens`, and `usage.total_thought_tokens`. Bill `total_thought_tokens` at the output token rate.

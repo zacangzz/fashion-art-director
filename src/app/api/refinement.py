@@ -1,32 +1,35 @@
-import os
+"""Refinement chat, background reference library, and conversation history routes."""
+
 import io
 import math
+import random
 import time
 import uuid
-from typing import List, Optional
+from typing import List
 from PIL import Image
-from fastapi import APIRouter, HTTPException, status, Depends, UploadFile, File
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
+from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.config import get_settings
-from app.auth.firebase_auth import get_current_user
+from app.db.database import FirestoreManager
+from app.dependencies import get_db_manager, get_generation_service, get_storage_service
 from app.schemas.domain import (
-    RefinementRequest,
-    RefinementResponse,
-    ConversationMessage,
-    ConversationResponse,
+    BackgroundListResponse,
     BackgroundReference,
     BackgroundUploadResponse,
-    BackgroundListResponse,
+    ConversationMessage,
+    ConversationResponse,
+    RefinementRequest,
+    RefinementResponse,
 )
-from app.utils.error_handler import parse_and_raise_http_error
-from app.dependencies import get_db_manager, get_generation_service, get_storage_service
-from app.db.database import FirestoreManager
-from app.services.storage_service import StorageService
 from app.services.generation_service import GenerationService
+from app.services.storage_service import StorageService
+from app.utils.error_handler import parse_and_raise_http_error
+from app.utils.image_signing import build_signed_image_url
 from app.utils.telemetry import TelemetryLogger
+from app.utils.upload_utils import ALLOWED_IMAGE_MIMES, read_validated_upload
 
 router = APIRouter(prefix="/api", tags=["refinement"])
-ALLOWED_MIME_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 
 @router.post("/backgrounds/upload", response_model=BackgroundUploadResponse)
@@ -40,39 +43,26 @@ def upload_background_reference(
     Upload and save a reference background image to the user's background library.
     Generates thumbnail and extracts aspect ratio.
     """
-    if file.content_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{file.content_type}'. Allowed formats: PNG, JPEG, WebP.",
-        )
     user_id = user["uid"]
     start_time = time.time()
     req_id = f"bgupload_{uuid.uuid4().hex[:8]}"
     bg_id = f"bg_{uuid.uuid4().hex[:10]}"
 
     try:
-        data = file.file.read()
-        if not data:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Uploaded file is empty.",
-            )
+        data, verified_mime, ext = read_validated_upload(file, allowed_mimes=ALLOWED_IMAGE_MIMES)
 
-        img = Image.open(io.BytesIO(data))
-        w, h = img.size
-        gcd_val = math.gcd(w, h)
-        aspect_ratio = f"{w // gcd_val}:{h // gcd_val}" if gcd_val > 0 else "16:9"
+        with Image.open(io.BytesIO(data)) as img:
+            w, h = img.size
+            gcd_val = math.gcd(w, h)
+            aspect_ratio = f"{w // gcd_val}:{h // gcd_val}" if gcd_val > 0 else "16:9"
 
-        # Generate lightweight thumbnail
-        thumb = img.copy()
-        thumb.thumbnail((320, 320))
-        thumb_buf = io.BytesIO()
-        thumb.save(thumb_buf, format="PNG")
-        thumb_bytes = thumb_buf.getvalue()
+            thumb = img.copy()
+            thumb.thumbnail((320, 320))
+            thumb_buf = io.BytesIO()
+            thumb.save(thumb_buf, format="PNG")
+            thumb_bytes = thumb_buf.getvalue()
+            thumb.close()
 
-        ext = (file.filename or "image.png").split(".")[-1].lower()
-        if ext not in ("png", "jpg", "jpeg", "webp"):
-            ext = "png"
         filename = f"{bg_id}.{ext}"
         thumb_filename = f"{bg_id}_thumb.png"
 
@@ -81,7 +71,7 @@ def upload_background_reference(
             category="backgrounds",
             filename=filename,
             data=data,
-            content_type=file.content_type,
+            content_type=verified_mime,
         )
         thumb_storage_path = storage_service.upload_bytes(
             user_id=user_id,
@@ -172,7 +162,7 @@ def delete_background_reference(
     return {"status": "deleted", "id": bg_id}
 
 
-@router.post("/refine", response_model=RefinementResponse)
+@router.post("/refine", response_model=RefinementResponse, dependencies=[Depends(check_daily_spend_cap)])
 def refine_image(
     request: RefinementRequest,
     user: dict = Depends(get_current_user),
@@ -186,9 +176,17 @@ def refine_image(
     settings = get_settings()
     user_id = user["uid"]
     eff_imagen_model = request.imagen_model or settings.IMAGEN_MODEL
+    eff_seed = request.seed if request.seed_mode == "locked" else random.randint(100000, 999999)
     try:
         conv_id = request.conversation_id
-        if not conv_id:
+        if conv_id:
+            existing_conv = db_manager.get_conversation(conv_id)
+            if not existing_conv or (existing_conv.get("user_id") and existing_conv.get("user_id") != user_id):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Conversation '{conv_id}' not found.",
+                )
+        else:
             conv_id = f"conv_{uuid.uuid4().hex[:8]}"
             db_manager.create_conversation(
                 user_id=user_id,
@@ -199,7 +197,7 @@ def refine_image(
         result = generation_service.refine_generation(
             parent_id=request.parent_id,
             prompt=request.prompt,
-            seed=request.seed,
+            seed=eff_seed,
             aspect_ratio=request.aspect_ratio or "2:3",
             negative_prompt=request.negative_prompt,
             conversation_id=conv_id,
@@ -226,30 +224,34 @@ def get_conversation_history(
     Fetch all refinement generations associated with a conversation thread.
     """
     conv = db_manager.get_conversation(conversation_id)
-    if not conv:
+    if not conv or (conv.get("user_id") and conv.get("user_id") != user["uid"]):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Conversation '{conversation_id}' not found.",
         )
 
-    generations = db_manager.list_conversation_messages(conversation_id)
+    generations = db_manager.get_conversation_history(conversation_id)
     baseline_record = db_manager.get_generation(conv["baseline_generation_id"])
     messages: List[ConversationMessage] = []
 
-    if baseline_record:
+    if baseline_record and (not baseline_record.get("user_id") or baseline_record.get("user_id") == user["uid"]):
         img_path = baseline_record.get("master_image_path", "")
         messages.append(
             ConversationMessage(
                 role="baseline",
                 prompt=baseline_record.get("compiled_prompt") or baseline_record.get("prompt"),
                 generation_id=baseline_record["id"],
-                image_url=f"/api/images/{img_path}",
+                image_url=build_signed_image_url(img_path),
                 seed=baseline_record.get("seed", 0),
                 created_at=baseline_record.get("created_at", ""),
             )
         )
 
     for gen in generations:
+        if gen["id"] == conv["baseline_generation_id"]:
+            continue
+        if gen.get("user_id") and gen.get("user_id") != user["uid"]:
+            continue
         schema = gen.get("schema_json") or {}
         user_prompt = schema.get("refinement_prompt") if isinstance(schema, dict) else None
         img_path = gen.get("master_image_path", "")
@@ -262,7 +264,7 @@ def get_conversation_history(
                 role="user",
                 prompt=user_prompt or gen.get("compiled_prompt"),
                 generation_id=gen["id"],
-                image_url=f"/api/images/{img_path}",
+                image_url=build_signed_image_url(img_path),
                 seed=gen.get("seed", 0),
                 created_at=gen.get("created_at", ""),
                 background_reference_id=bg_ref_id,

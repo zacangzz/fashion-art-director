@@ -1,17 +1,17 @@
+"""Vision analysis service for tag extraction, prompt re-sync, conflict detection, and spatial analysis."""
+
 import uuid
 import json
-import base64
-import unittest.mock
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Dict, List, Optional, Set, Union
 from google import genai
-from google.genai import types
 
 from app.schemas.domain import TagChip, TagCategory
+from app.utils.interactions_client import create_text_interaction
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger, get_current_request_id
-from app.utils.pricing import extract_usage_metadata, calculate_cost
-from app.utils.json_utils import clean_json_text, parse_json_safely
+from app.utils.pricing import calculate_cost
+from app.utils.json_utils import parse_json_safely
 from app.utils.prompt_loader import (
     EXTRACTION_SYSTEM_PROMPT,
     USER_BASELINE_TEMPLATE,
@@ -24,11 +24,7 @@ from app.utils.prompt_loader import (
     CHECK_CONFLICTS_SYSTEM_PROMPT,
     SPATIAL_SCENE_ANALYSIS_TEMPLATE,
 )
-from app.utils.image_utils import (
-    to_image_part,
-    to_interaction_image_input,
-    prepare_interaction_input,
-)
+from app.utils.image_utils import prepare_interaction_input
 
 logger = get_logger("vision_service")
 
@@ -44,7 +40,7 @@ VALID_CATEGORIES = [
     TagCategory.MOOD_ERA.value,
 ]
 
-DEFAULT_FALLBACK_TAGS: Dict[str, List[Dict[str, Any]]] = {
+DEFAULT_FALLBACK_TAGS: Dict[str, List[Dict[str, str]]] = {
     TagCategory.SUBJECT_DETAILS.value: [
         {"label": "striking expressive subject"},
         {"label": "natural authentic pose"},
@@ -87,7 +83,7 @@ class VisionService:
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gemini-3.5-flash-lite",
+        model_name: str = "gemini-4-hydrogen",
         audit_path: Optional[Path] = None,
         client: Optional[genai.Client] = None,
         telemetry: Optional[TelemetryLogger] = None,
@@ -100,7 +96,7 @@ class VisionService:
             component="vision",
         )
 
-    def _audit(self, event: str, request_id: str, **details: Any) -> None:
+    def _audit(self, event: str, request_id: str, **details: object) -> None:
         try:
             self.telemetry.record_event(
                 event=event,
@@ -111,116 +107,160 @@ class VisionService:
         except Exception as audit_err:
             logger.warning(f"Could not write Vision audit event: {audit_err}")
 
-    def _prepare_image_parts(self, image_bytes_list: List[bytes]) -> List[types.Part]:
-        return [to_image_part(b) for b in image_bytes_list]
+    @staticmethod
+    def _normalize_conflicts(raw_conflicts: object) -> List[Dict[str, object]]:
+        """Normalizes raw LLM conflict items into canonical conflict dictionaries."""
+        conflicts_result: List[Dict[str, object]] = []
+        if isinstance(raw_conflicts, list):
+            for idx, conflict in enumerate(raw_conflicts):
+                if isinstance(conflict, dict):
+                    conflicts_result.append({
+                        "id": conflict.get("id") or f"conflict_{idx + 1}",
+                        "severity": conflict.get("severity", "warning"),
+                        "conflicting_elements": conflict.get("conflicting_elements") or [],
+                        "categories": conflict.get("categories") or [],
+                        "explanation": conflict.get("explanation") or "",
+                        "recommendation": conflict.get("recommendation"),
+                    })
+        return conflicts_result
 
-    def _generate_content_sync(
-        self, contents: List[Any], config: Optional[types.GenerateContentConfig] = None, model: Optional[str] = None
-    ) -> Any:
-        active_model = model or self.model_name
+    @staticmethod
+    def _clean_category_labels(
+        categories: Optional[Dict[str, object]],
+        enabled_only: bool = False,
+    ) -> Dict[str, List[str]]:
+        """Extracts trimmed label strings per category from dict, model, or string items."""
+        clean_cats: Dict[str, List[str]] = {}
+        if not categories or not isinstance(categories, dict):
+            return clean_cats
+        for cat_key, items in categories.items():
+            chip_list: List[str] = []
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict):
+                        if enabled_only and not item.get("enabled", True):
+                            continue
+                        lbl = str(item.get("label", "")).strip()
+                    elif hasattr(item, "label"):
+                        if enabled_only and not getattr(item, "enabled", True):
+                            continue
+                        lbl = str(getattr(item, "label", "")).strip()
+                    elif isinstance(item, str):
+                        lbl = item.strip()
+                    else:
+                        lbl = ""
+                    if lbl:
+                        chip_list.append(lbl)
+            clean_cats[cat_key] = chip_list
+        return clean_cats
 
-        use_interactions = False
-        if hasattr(self.client, "interactions") and hasattr(self.client.interactions, "create"):
-            models_gen = getattr(getattr(self.client, "models", None), "generate_content", None)
-            interactions_create = getattr(getattr(self.client, "interactions", None), "create", None)
+    @staticmethod
+    def _build_existing_label_map(
+        categories: Optional[Dict[str, object]],
+    ) -> Dict[str, Dict[str, object]]:
+        """Indexes existing category tag dicts by lowercase label for state preservation."""
+        label_map: Dict[str, Dict[str, object]] = {}
+        if not categories or not isinstance(categories, dict):
+            return label_map
+        for items in categories.values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict):
+                    lbl = str(item.get("label", "")).strip().lower()
+                    if lbl:
+                        label_map[lbl] = item
+                elif hasattr(item, "label"):
+                    lbl = str(getattr(item, "label", "")).strip().lower()
+                    if lbl:
+                        label_map[lbl] = item.model_dump() if hasattr(item, "model_dump") else vars(item)
+        return label_map
 
-            models_gen_configured = getattr(models_gen, "_mock_return_value", unittest.mock.DEFAULT) is not unittest.mock.DEFAULT
-            interactions_configured = getattr(interactions_create, "_mock_return_value", unittest.mock.DEFAULT) is not unittest.mock.DEFAULT
+    @staticmethod
+    def _extract_tag_label(tag: object) -> str:
+        if isinstance(tag, str):
+            return tag.strip()
+        if isinstance(tag, dict):
+            return str(tag.get("label", "")).strip()
+        return str(tag).strip()
 
-            if models_gen_configured and not interactions_configured:
-                use_interactions = False
-            else:
-                use_interactions = True
+    @classmethod
+    def _build_category_chips(
+        cls,
+        extracted_categories_raw: Dict[str, object],
+        locked_set: Optional[Set[str]] = None,
+        existing_categories: Optional[Dict[str, object]] = None,
+        existing_label_map: Optional[Dict[str, Dict[str, object]]] = None,
+        fallback_categories: Optional[Dict[str, List[str]]] = None,
+    ) -> Dict[str, List[Dict[str, object]]]:
+        """Builds normalized 9-category TagChip dicts with lock, existing-state, and fallback handling."""
+        categories_result: Dict[str, List[Dict[str, object]]] = {}
+        locked = locked_set or set()
 
-        if use_interactions:
-            api_input = prepare_interaction_input(contents)
+        for cat_key in VALID_CATEGORIES:
+            if cat_key in locked and existing_categories and cat_key in existing_categories:
+                existing_val = existing_categories[cat_key]
+                if isinstance(existing_val, list):
+                    categories_result[cat_key] = [
+                        item.model_dump() if hasattr(item, "model_dump") else item
+                        for item in existing_val
+                    ]
+                    continue
 
-            kwargs: Dict[str, Any] = {
-                "model": active_model,
-                "input": api_input,
-            }
+            raw_tags = extracted_categories_raw.get(cat_key)
+            if not raw_tags and fallback_categories and fallback_categories.get(cat_key):
+                raw_tags = fallback_categories[cat_key]
 
-            if config is not None:
-                sys_inst = getattr(config, "system_instruction", None)
-                if sys_inst:
-                    if isinstance(sys_inst, str):
-                        kwargs["system_instruction"] = sys_inst
-                    elif hasattr(sys_inst, "parts"):
-                        kwargs["system_instruction"] = " ".join(
-                            p.text for p in sys_inst.parts if hasattr(p, "text")
-                        )
-                    elif hasattr(sys_inst, "text"):
-                        kwargs["system_instruction"] = sys_inst.text
+            chip_list: List[Dict[str, object]] = []
+            if isinstance(raw_tags, list):
+                for tag in raw_tags:
+                    label_str = cls._extract_tag_label(tag)
+                    if not label_str:
+                        continue
+                    match = existing_label_map.get(label_str.lower()) if existing_label_map else None
+                    if match:
+                        chip_list.append({
+                            "id": match.get("id") or f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
+                            "category": cat_key,
+                            "label": label_str,
+                            "enabled": match.get("enabled", True),
+                            "locked": match.get("locked", False),
+                            "isCustom": match.get("isCustom", False),
+                        })
+                    else:
+                        chip_list.append({
+                            "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
+                            "category": cat_key,
+                            "label": label_str,
+                            "enabled": True,
+                            "locked": cat_key in locked,
+                            "isCustom": False,
+                        })
 
-                mime = getattr(config, "response_mime_type", None)
-                schema = getattr(config, "response_schema", None)
-                if mime == "application/json" or schema is not None:
-                    resp_fmt: Dict[str, Any] = {
-                        "type": "text",
-                        "mime_type": "application/json",
-                    }
-                    if schema is not None:
-                        if hasattr(schema, "model_json_schema"):
-                            resp_fmt["schema"] = schema.model_json_schema()
-                        elif isinstance(schema, dict):
-                            resp_fmt["schema"] = schema
-                        elif isinstance(schema, type):
-                            try:
-                                resp_fmt["schema"] = schema.model_json_schema()
-                            except Exception:
-                                pass
-                    kwargs["response_format"] = resp_fmt
+            if not chip_list and cat_key in DEFAULT_FALLBACK_TAGS:
+                for fb_tag in DEFAULT_FALLBACK_TAGS[cat_key]:
+                    chip_list.append({
+                        "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
+                        "category": cat_key,
+                        "label": fb_tag["label"],
+                        "enabled": True,
+                        "locked": cat_key in locked,
+                        "isCustom": False,
+                    })
 
-                temp = getattr(config, "temperature", None)
-                if temp is not None:
-                    kwargs["generation_config"] = {"temperature": float(temp)}
-
-            call_func = self.client.interactions.create
-            interaction = call_func(**kwargs)
-
-            if not isinstance(getattr(interaction, "text", None), str):
-                out_text = getattr(interaction, "output_text", None)
-                if not isinstance(out_text, str) and hasattr(interaction, "steps") and interaction.steps:
-                    for step in reversed(interaction.steps):
-                        if getattr(step, "type", "") == "model_output" and hasattr(step, "content"):
-                            for c in getattr(step, "content", []):
-                                if isinstance(c, dict) and "text" in c:
-                                    out_text = c["text"]
-                                elif hasattr(c, "text"):
-                                    out_text = c.text
-                                if isinstance(out_text, str) and out_text:
-                                    break
-                        if isinstance(out_text, str) and out_text:
-                            break
-                try:
-                    interaction.text = out_text if isinstance(out_text, str) else ""
-                except (AttributeError, TypeError):
-                    pass
-            return interaction
-
-        if hasattr(self.client, "models") and hasattr(self.client.models, "generate_content"):
-            kwargs_legacy: Dict[str, Any] = {"model": active_model, "contents": contents}
-            if config is not None:
-                kwargs_legacy["config"] = config
-            gen_func = self.client.models.generate_content
-            return gen_func(**kwargs_legacy)
-
-        raise RuntimeError("Client missing both interactions.create and models.generate_content")
-
-    def _generate_content_async(self, *args, **kwargs):
-        """Backwards-compatibility sync alias."""
-        return self._generate_content_sync(*args, **kwargs)
+            categories_result[cat_key] = chip_list
+        return categories_result
 
     def extract_tag_studio_state(
         self,
         image_bytes_list: List[bytes],
         prompt: Optional[str] = None,
         locked_categories: Optional[List[str]] = None,
-        existing_categories: Optional[Dict[str, Any]] = None,
+        existing_categories: Optional[Dict[str, object]] = None,
         existing_narrative: Optional[str] = None,
         image_paths: Optional[List[str]] = None,
         model_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Synthesizes a dual narrative summary and 9-category TagChip dictionary from
         moodboard reference files and an optional user creative text prompt.
@@ -230,7 +270,7 @@ class VisionService:
         logger.info(
             f"Extracting 9-category visual tags from {len(image_bytes_list)} moodboard file(s){prompt_log} using {active_model}..."
         )
-        contents: List[Any] = self._prepare_image_parts(image_bytes_list)
+        contents: List[Union[bytes, str]] = [b for b in image_bytes_list if b]
 
         instruction = EXTRACTION_SYSTEM_PROMPT
         if prompt and prompt.strip():
@@ -249,18 +289,19 @@ class VisionService:
             locked_categories=locked_categories or [],
         )
 
-        gen_config = types.GenerateContentConfig(
-            response_mime_type="application/json",
-            system_instruction=instruction,
-        )
-
+        api_input = prepare_interaction_input(contents)
         try:
-            response = self._generate_content_sync(contents, gen_config, model=active_model)
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+                system_instruction=instruction,
+                response_mime_type="application/json",
+            )
         except Exception as model_err:
             self._audit("vision_error", request_id, stage="model_call", model=active_model, error=repr(model_err))
             raise
 
-        raw_text = getattr(response, "text", "") or ""
         extracted_data = parse_json_safely(raw_text, default={})
 
         extracted_master_prompt = (
@@ -273,71 +314,14 @@ class VisionService:
             or (prompt.strip() if prompt and prompt.strip() else "A stunning cinematic visual composition capturing authentic emotion and refined aesthetic details.")
         )
         extracted_categories_raw = extracted_data.get("categories") or {}
-
-        categories_result: Dict[str, List[Dict[str, Any]]] = {}
         locked_set = set(locked_categories or [])
+        categories_result = self._build_category_chips(
+            extracted_categories_raw=extracted_categories_raw if isinstance(extracted_categories_raw, dict) else {},
+            locked_set=locked_set,
+            existing_categories=existing_categories,
+        )
+        conflicts_result = self._normalize_conflicts(extracted_data.get("conflicts"))
 
-        for cat_key in VALID_CATEGORIES:
-            if cat_key in locked_set and existing_categories and cat_key in existing_categories:
-                existing_val = existing_categories[cat_key]
-                if isinstance(existing_val, list):
-                    categories_result[cat_key] = [
-                        item.model_dump() if hasattr(item, "model_dump") else item
-                        for item in existing_val
-                    ]
-                    continue
-
-            raw_tags = extracted_categories_raw.get(cat_key) or DEFAULT_FALLBACK_TAGS.get(cat_key, [])
-            chip_list: List[Dict[str, Any]] = []
-
-            for idx, tag in enumerate(raw_tags):
-                if isinstance(tag, str):
-                    label_str = tag.strip()
-                elif isinstance(tag, dict):
-                    label_str = str(tag.get("label", "")).strip()
-                else:
-                    label_str = str(tag).strip()
-
-                if not label_str:
-                    continue
-
-                chip_list.append({
-                    "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                    "category": cat_key,
-                    "label": label_str,
-                    "enabled": True,
-                    "locked": cat_key in locked_set,
-                    "isCustom": False,
-                })
-
-            if not chip_list:
-                for fb_idx, fb_tag in enumerate(DEFAULT_FALLBACK_TAGS.get(cat_key, [])):
-                    chip_list.append({
-                        "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                        "category": cat_key,
-                        "label": fb_tag["label"],
-                        "enabled": True,
-                        "locked": cat_key in locked_set,
-                        "isCustom": False,
-                    })
-
-            categories_result[cat_key] = chip_list
-
-        raw_conflicts = extracted_data.get("conflicts") or []
-        conflicts_result = []
-        if isinstance(raw_conflicts, list):
-            for idx, c in enumerate(raw_conflicts):
-                if isinstance(c, dict):
-                    conflicts_result.append({
-                        "id": c.get("id") or f"conflict_{idx+1}",
-                        "severity": c.get("severity", "warning"),
-                        "conflicting_elements": c.get("conflicting_elements") or [],
-                        "categories": c.get("categories") or [],
-                        "explanation": c.get("explanation") or "",
-                        "recommendation": c.get("recommendation"),
-                    })
-
-        usage_dict = extract_usage_metadata(response)
         cost_info = calculate_cost(
             model=active_model,
             prompt_tokens=usage_dict["prompt_token_count"],
@@ -371,9 +355,9 @@ class VisionService:
         image_bytes_list: List[bytes],
         prompt: Optional[str] = None,
         locked_sections: Optional[List[str]] = None,
-        existing_schema: Optional[Dict[str, Any]] = None,
+        existing_schema: Optional[Dict[str, object]] = None,
         image_paths: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         return self.extract_tag_studio_state(
             image_bytes_list=image_bytes_list,
             prompt=prompt,
@@ -401,10 +385,10 @@ class VisionService:
     def resync_prompt_from_levers(
         self,
         narrative: Optional[str] = None,
-        categories: Optional[Dict[str, Any]] = None,
+        categories: Optional[Dict[str, object]] = None,
         previous_master_prompt: Optional[str] = None,
         model_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Synthesizes Master Generation Prompt and refined narrative from active 9-category visual levers.
         The 9-category visual levers are the authoritative source of truth.
@@ -413,39 +397,13 @@ class VisionService:
         request_id = get_current_request_id() or f"resync_prompt_{uuid.uuid4().hex}"
         logger.info(f"Re-syncing Master Generation Prompt from levers using {active_model}...")
 
-        clean_cats: Dict[str, List[str]] = {}
-        if categories and isinstance(categories, dict):
-            for cat_key, items in categories.items():
-                chip_list = []
-                if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, dict):
-                            if item.get("enabled", True):
-                                lbl = str(item.get("label", "")).strip()
-                                if lbl:
-                                    chip_list.append(lbl)
-                        elif hasattr(item, "label"):
-                            if getattr(item, "enabled", True):
-                                lbl = str(getattr(item, "label", "")).strip()
-                                if lbl:
-                                    chip_list.append(lbl)
-                        elif isinstance(item, str) and item.strip():
-                            chip_list.append(item.strip())
-                clean_cats[cat_key] = chip_list
+        clean_cats = self._clean_category_labels(categories, enabled_only=True)
 
         cats_json_str = json.dumps(clean_cats, indent=2)
 
         user_content = (
             RESYNC_PROMPT_FROM_LEVERS_TEMPLATE
             .replace("{CATEGORIES_JSON}", cats_json_str)
-        )
-
-        contents = [user_content]
-
-        config = types.GenerateContentConfig(
-            system_instruction=RESYNC_PROMPT_FROM_LEVERS_SYSTEM,
-            response_mime_type="application/json",
-            temperature=0.4,
         )
 
         self._audit(
@@ -455,28 +413,20 @@ class VisionService:
             categories_count={k: len(v) for k, v in clean_cats.items()},
         )
 
-        response = self._generate_content_sync(contents=contents, config=config, model=active_model)
-        raw_text = getattr(response, "text", "") or "{}"
+        raw_text, usage_dict = create_text_interaction(
+            self.client,
+            model=active_model,
+            input_payload=user_content,
+            system_instruction=RESYNC_PROMPT_FROM_LEVERS_SYSTEM,
+            response_mime_type="application/json",
+        )
+        raw_text = raw_text or "{}"
         parsed = parse_json_safely(raw_text, default={"master_prompt": raw_text.strip(), "narrative": narrative or ""})
 
         master_prompt = parsed.get("master_prompt", "").strip() or (previous_master_prompt or "")
         updated_narrative = parsed.get("narrative", "").strip() or (narrative or "")
+        conflicts_result = self._normalize_conflicts(parsed.get("conflicts"))
 
-        raw_conflicts = parsed.get("conflicts") or []
-        conflicts_result = []
-        if isinstance(raw_conflicts, list):
-            for idx, c in enumerate(raw_conflicts):
-                if isinstance(c, dict):
-                    conflicts_result.append({
-                        "id": c.get("id") or f"conflict_{idx+1}",
-                        "severity": c.get("severity", "warning"),
-                        "conflicting_elements": c.get("conflicting_elements") or [],
-                        "categories": c.get("categories") or [],
-                        "explanation": c.get("explanation") or "",
-                        "recommendation": c.get("recommendation"),
-                    })
-
-        usage_dict = extract_usage_metadata(response)
         cost_info = calculate_cost(
             model=active_model,
             prompt_tokens=usage_dict["prompt_token_count"],
@@ -505,9 +455,9 @@ class VisionService:
         self,
         master_prompt: str,
         narrative: Optional[str] = None,
-        categories: Optional[Dict[str, Any]] = None,
+        categories: Optional[Dict[str, object]] = None,
         model_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Deconstructs and extracts fine-grained 9-category visual levers from a user's Master Generation Prompt.
         The Master Generation Prompt is the authoritative source of truth.
@@ -521,14 +471,6 @@ class VisionService:
             .replace("{MASTER_PROMPT}", master_prompt.strip())
         )
 
-        contents = [user_content]
-
-        config = types.GenerateContentConfig(
-            system_instruction=RESYNC_LEVERS_FROM_PROMPT_SYSTEM,
-            response_mime_type="application/json",
-            temperature=0.3,
-        )
-
         self._audit(
             "resync_levers_from_prompt_request",
             request_id,
@@ -537,91 +479,25 @@ class VisionService:
             narrative=narrative,
         )
 
-        response = self._generate_content_sync(contents=contents, config=config, model=active_model)
-        raw_text = getattr(response, "text", "") or "{}"
+        raw_text, usage_dict = create_text_interaction(
+            self.client,
+            model=active_model,
+            input_payload=user_content,
+            system_instruction=RESYNC_LEVERS_FROM_PROMPT_SYSTEM,
+            response_mime_type="application/json",
+        )
+        raw_text = raw_text or "{}"
         parsed = parse_json_safely(raw_text, default={"categories": {}, "narrative": narrative or ""})
 
         updated_narrative = parsed.get("narrative", "").strip() or (narrative or "")
         extracted_categories_raw = parsed.get("categories") or {}
-        categories_result: Dict[str, List[Dict[str, Any]]] = {}
+        existing_label_map = self._build_existing_label_map(categories)
+        categories_result = self._build_category_chips(
+            extracted_categories_raw=extracted_categories_raw if isinstance(extracted_categories_raw, dict) else {},
+            existing_label_map=existing_label_map,
+        )
+        conflicts_result = self._normalize_conflicts(parsed.get("conflicts"))
 
-        existing_label_map: Dict[str, Dict[str, Any]] = {}
-        if categories and isinstance(categories, dict):
-            for cat_key, items in categories.items():
-                if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, dict):
-                            lbl = str(item.get("label", "")).strip().lower()
-                            if lbl:
-                                existing_label_map[lbl] = item
-                        elif hasattr(item, "label"):
-                            lbl = str(getattr(item, "label", "")).strip().lower()
-                            if lbl:
-                                existing_label_map[lbl] = item.model_dump() if hasattr(item, "model_dump") else vars(item)
-
-        for cat_key in VALID_CATEGORIES:
-            raw_tags = extracted_categories_raw.get(cat_key)
-            chip_list: List[Dict[str, Any]] = []
-            if raw_tags and isinstance(raw_tags, list):
-                for tag in raw_tags:
-                    if isinstance(tag, str):
-                        lbl_str = tag.strip()
-                    elif isinstance(tag, dict):
-                        lbl_str = str(tag.get("label", "")).strip()
-                    else:
-                        lbl_str = str(tag).strip()
-
-                    if not lbl_str:
-                        continue
-
-                    existing_match = existing_label_map.get(lbl_str.lower())
-                    if existing_match:
-                        chip_list.append({
-                            "id": existing_match.get("id") or f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                            "category": cat_key,
-                            "label": lbl_str,
-                            "enabled": existing_match.get("enabled", True),
-                            "locked": existing_match.get("locked", False),
-                            "isCustom": existing_match.get("isCustom", False),
-                        })
-                    else:
-                        chip_list.append({
-                            "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                            "category": cat_key,
-                            "label": lbl_str,
-                            "enabled": True,
-                            "locked": False,
-                            "isCustom": False,
-                        })
-
-            if not chip_list and cat_key in DEFAULT_FALLBACK_TAGS:
-                for fb_tag in DEFAULT_FALLBACK_TAGS[cat_key]:
-                    chip_list.append({
-                        "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                        "category": cat_key,
-                        "label": fb_tag["label"],
-                        "enabled": True,
-                        "locked": False,
-                        "isCustom": False,
-                    })
-
-            categories_result[cat_key] = chip_list
-
-        raw_conflicts = parsed.get("conflicts") or []
-        conflicts_result = []
-        if isinstance(raw_conflicts, list):
-            for idx, c in enumerate(raw_conflicts):
-                if isinstance(c, dict):
-                    conflicts_result.append({
-                        "id": c.get("id") or f"conflict_{idx+1}",
-                        "severity": c.get("severity", "warning"),
-                        "conflicting_elements": c.get("conflicting_elements") or [],
-                        "categories": c.get("categories") or [],
-                        "explanation": c.get("explanation") or "",
-                        "recommendation": c.get("recommendation"),
-                    })
-
-        usage_dict = extract_usage_metadata(response)
         cost_info = calculate_cost(
             model=active_model,
             prompt_tokens=usage_dict["prompt_token_count"],
@@ -650,10 +526,10 @@ class VisionService:
     def resync_master_prompt(
         self,
         narrative: Optional[str] = None,
-        categories: Optional[Dict[str, Any]] = None,
+        categories: Optional[Dict[str, object]] = None,
         previous_master_prompt: Optional[str] = None,
         model_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Re-synthesizes Master Generation Prompt from visual levers, or extracts visual levers if prompt was provided.
         Maintained for backwards-compatibility.
@@ -662,23 +538,7 @@ class VisionService:
         request_id = get_current_request_id() or f"resync_{uuid.uuid4().hex}"
         logger.info(f"Re-syncing Master Generation Prompt using {active_model}...")
 
-        clean_cats: Dict[str, List[str]] = {}
-        if categories and isinstance(categories, dict):
-            for cat_key, items in categories.items():
-                chip_list = []
-                if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, dict):
-                            lbl = str(item.get("label", "")).strip()
-                            if lbl:
-                                chip_list.append(lbl)
-                        elif hasattr(item, "label"):
-                            lbl = str(getattr(item, "label", "")).strip()
-                            if lbl:
-                                chip_list.append(lbl)
-                        elif isinstance(item, str) and item.strip():
-                            chip_list.append(item.strip())
-                clean_cats[cat_key] = chip_list
+        clean_cats = self._clean_category_labels(categories)
 
         cats_json_str = json.dumps(clean_cats, indent=2)
 
@@ -688,14 +548,6 @@ class VisionService:
             .replace("{UPDATED_CATEGORIES_JSON}", cats_json_str)
         )
 
-        contents = [user_content]
-
-        config = types.GenerateContentConfig(
-            system_instruction=RESYNC_MASTER_PROMPT_SYSTEM,
-            response_mime_type="application/json",
-            temperature=0.4,
-        )
-
         self._audit(
             "resync_prompt_request",
             request_id,
@@ -703,96 +555,28 @@ class VisionService:
             categories_count={k: len(v) for k, v in clean_cats.items()},
         )
 
-        response = self._generate_content_sync(contents=contents, config=config, model=active_model)
-        raw_text = getattr(response, "text", "") or "{}"
+        raw_text, usage_dict = create_text_interaction(
+            self.client,
+            model=active_model,
+            input_payload=user_content,
+            system_instruction=RESYNC_MASTER_PROMPT_SYSTEM,
+            response_mime_type="application/json",
+        )
+        raw_text = raw_text or "{}"
         parsed = parse_json_safely(raw_text, default={"master_prompt": raw_text.strip(), "narrative": narrative or ""})
 
         master_prompt = parsed.get("master_prompt", "").strip() or (previous_master_prompt or "")
         updated_narrative = parsed.get("narrative", "").strip() or (narrative or "")
 
         extracted_categories_raw = parsed.get("categories") or {}
-        categories_result: Dict[str, List[Dict[str, Any]]] = {}
+        existing_label_map = self._build_existing_label_map(categories)
+        categories_result = self._build_category_chips(
+            extracted_categories_raw=extracted_categories_raw if isinstance(extracted_categories_raw, dict) else {},
+            existing_label_map=existing_label_map,
+            fallback_categories=clean_cats,
+        )
+        conflicts_result = self._normalize_conflicts(parsed.get("conflicts"))
 
-        existing_label_map: Dict[str, Dict[str, Any]] = {}
-        if categories and isinstance(categories, dict):
-            for cat_key, items in categories.items():
-                if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, dict):
-                            lbl = str(item.get("label", "")).strip().lower()
-                            if lbl:
-                                existing_label_map[lbl] = item
-                        elif hasattr(item, "label"):
-                            lbl = str(getattr(item, "label", "")).strip().lower()
-                            if lbl:
-                                existing_label_map[lbl] = item.model_dump() if hasattr(item, "model_dump") else vars(item)
-
-        for cat_key in VALID_CATEGORIES:
-            raw_tags = extracted_categories_raw.get(cat_key)
-            if not raw_tags and cat_key in clean_cats and clean_cats[cat_key]:
-                raw_tags = clean_cats[cat_key]
-
-            chip_list: List[Dict[str, Any]] = []
-            if raw_tags and isinstance(raw_tags, list):
-                for tag in raw_tags:
-                    if isinstance(tag, str):
-                        lbl_str = tag.strip()
-                    elif isinstance(tag, dict):
-                        lbl_str = str(tag.get("label", "")).strip()
-                    else:
-                        lbl_str = str(tag).strip()
-
-                    if not lbl_str:
-                        continue
-
-                    existing_match = existing_label_map.get(lbl_str.lower())
-                    if existing_match:
-                        chip_list.append({
-                            "id": existing_match.get("id") or f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                            "category": cat_key,
-                            "label": lbl_str,
-                            "enabled": existing_match.get("enabled", True),
-                            "locked": existing_match.get("locked", False),
-                            "isCustom": existing_match.get("isCustom", False),
-                        })
-                    else:
-                        chip_list.append({
-                            "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                            "category": cat_key,
-                            "label": lbl_str,
-                            "enabled": True,
-                            "locked": False,
-                            "isCustom": False,
-                        })
-
-            if not chip_list and cat_key in DEFAULT_FALLBACK_TAGS:
-                for fb_tag in DEFAULT_FALLBACK_TAGS[cat_key]:
-                    chip_list.append({
-                        "id": f"tag_{cat_key}_{uuid.uuid4().hex[:6]}",
-                        "category": cat_key,
-                        "label": fb_tag["label"],
-                        "enabled": True,
-                        "locked": False,
-                        "isCustom": False,
-                    })
-
-            categories_result[cat_key] = chip_list
-
-        raw_conflicts = parsed.get("conflicts") or []
-        conflicts_result = []
-        if isinstance(raw_conflicts, list):
-            for idx, c in enumerate(raw_conflicts):
-                if isinstance(c, dict):
-                    conflicts_result.append({
-                        "id": c.get("id") or f"conflict_{idx+1}",
-                        "severity": c.get("severity", "warning"),
-                        "conflicting_elements": c.get("conflicting_elements") or [],
-                        "categories": c.get("categories") or [],
-                        "explanation": c.get("explanation") or "",
-                        "recommendation": c.get("recommendation"),
-                    })
-
-        usage_dict = extract_usage_metadata(response)
         cost_info = calculate_cost(
             model=active_model,
             prompt_tokens=usage_dict["prompt_token_count"],
@@ -823,9 +607,9 @@ class VisionService:
         self,
         master_prompt: Optional[str] = "",
         narrative: Optional[str] = "",
-        categories: Optional[Dict[str, Any]] = None,
+        categories: Optional[Dict[str, object]] = None,
         model_name: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+    ) -> List[Dict[str, object]]:
         """
         Reviews master prompt and visual lever tags for contradictory directives.
         """
@@ -833,37 +617,13 @@ class VisionService:
         request_id = get_current_request_id() or f"conflicts_{uuid.uuid4().hex}"
         logger.info(f"Checking prompt conflicts using {active_model}...")
 
-        clean_cats: Dict[str, List[str]] = {}
-        if categories and isinstance(categories, dict):
-            for cat_key, items in categories.items():
-                chip_list = []
-                if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, dict):
-                            lbl = str(item.get("label", "")).strip()
-                            if lbl:
-                                chip_list.append(lbl)
-                        elif hasattr(item, "label"):
-                            lbl = str(getattr(item, "label", "")).strip()
-                            if lbl:
-                                chip_list.append(lbl)
-                        elif isinstance(item, str) and item.strip():
-                            chip_list.append(item.strip())
-                clean_cats[cat_key] = chip_list
+        clean_cats = self._clean_category_labels(categories)
 
         cats_json_str = json.dumps(clean_cats, indent=2)
         user_content = (
             f"Please review the following visual direction for conflicts:\n\n"
             f"MASTER GENERATION PROMPT:\n{master_prompt.strip() if master_prompt else 'None'}\n\n"
             f"9-CATEGORY VISUAL LEVERS (JSON):\n{cats_json_str}"
-        )
-
-        contents = [user_content]
-
-        config = types.GenerateContentConfig(
-            system_instruction=CHECK_CONFLICTS_SYSTEM_PROMPT,
-            response_mime_type="application/json",
-            temperature=0.2,
         )
 
         self._audit(
@@ -874,35 +634,26 @@ class VisionService:
             categories_count={k: len(v) for k, v in clean_cats.items()},
         )
 
-        usage_dict = {"prompt_token_count": 0, "candidates_token_count": 0, "total_token_count": 0}
-        cost_info = {"cost_usd": 0.0}
         try:
-            response = self._generate_content_sync(contents=contents, config=config, model=active_model)
-            usage_dict = extract_usage_metadata(response)
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=user_content,
+                system_instruction=CHECK_CONFLICTS_SYSTEM_PROMPT,
+                response_mime_type="application/json",
+            )
             cost_info = calculate_cost(
                 model=active_model,
                 prompt_tokens=usage_dict["prompt_token_count"],
                 candidates_tokens=usage_dict["candidates_token_count"],
             )
-            raw_text = getattr(response, "text", "") or "{}"
-            parsed = parse_json_safely(raw_text, default={"conflicts": []})
+            parsed = parse_json_safely(raw_text or "{}", default={"conflicts": []})
         except Exception as exc:
-            logger.warning(f"Error executing check_prompt_conflicts: {exc}")
-            parsed = {"conflicts": []}
+            logger.error(f"Error executing check_prompt_conflicts: {exc}", exc_info=True)
+            self._audit("check_conflicts_error", request_id, model=active_model, error=repr(exc))
+            raise
 
-        raw_conflicts = parsed.get("conflicts") or []
-        conflicts_result = []
-        if isinstance(raw_conflicts, list):
-            for idx, c in enumerate(raw_conflicts):
-                if isinstance(c, dict):
-                    conflicts_result.append({
-                        "id": c.get("id") or f"conflict_{idx+1}",
-                        "severity": c.get("severity", "warning"),
-                        "conflicting_elements": c.get("conflicting_elements") or [],
-                        "categories": c.get("categories") or [],
-                        "explanation": c.get("explanation") or "",
-                        "recommendation": c.get("recommendation"),
-                    })
+        conflicts_result = self._normalize_conflicts(parsed.get("conflicts"))
 
         self._audit(
             "check_conflicts_response",
@@ -920,17 +671,17 @@ class VisionService:
         subject_image_bytes: bytes,
         background_image_bytes: bytes,
         user_prompt: str,
-        staging_params: Optional[Dict[str, Any]] = None,
+        staging_params: Optional[Dict[str, object]] = None,
         model_name: Optional[str] = None,
         audit_request_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, object]:
         """
         Two-pass Vision spatial analysis pass that examines the Subject image (Image 1),
         Background Reference image (Image 2), user prompt, and 2D/3D camera/subject coordinates,
         synthesizing structured 3D photographic directives.
         """
         request_id = audit_request_id or get_current_request_id() or f"req_spatial_vis_{uuid.uuid4().hex[:8]}"
-        active_model = model_name or self.model_name or "gemini-3.7-flash"
+        active_model = model_name or self.model_name or "gemini-4-hydrogen"
         params = staging_params or {}
 
         subject_x = params.get("subject_x", 0.5)
@@ -959,17 +710,11 @@ class VisionService:
             "and output the 3D cinematic photographic directives in the specified JSON schema."
         )
 
-        contents = [
+        api_input = prepare_interaction_input([
             subject_image_bytes,
             background_image_bytes,
             user_content,
-        ]
-
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            temperature=0.3,
-        )
+        ])
 
         self._audit(
             "spatial_vision_analysis_request",
@@ -983,15 +728,19 @@ class VisionService:
         cost_info = {"cost_usd": 0.0}
 
         try:
-            response = self._generate_content_sync(contents=contents, config=config, model=active_model)
-            usage_dict = extract_usage_metadata(response)
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+            )
             cost_info = calculate_cost(
                 model=active_model,
                 prompt_tokens=usage_dict["prompt_token_count"],
                 candidates_tokens=usage_dict["candidates_token_count"],
             )
-            raw_text = getattr(response, "text", "") or "{}"
-            parsed = parse_json_safely(raw_text, default={})
+            parsed = parse_json_safely(raw_text or "{}", default={})
         except Exception as exc:
             logger.warning(f"Error executing analyze_spatial_scene_reprojection: {exc}")
             parsed = {}

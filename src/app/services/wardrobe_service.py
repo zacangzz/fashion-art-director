@@ -1,18 +1,16 @@
+"""Synchronous service for wardrobe segmentation, feature extraction, subject grounding, and upscaling."""
+
 import os
 import io
-import json
 import uuid
 import time
-import base64
-import unittest.mock
 import concurrent.futures
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
-from PIL import Image, ImageFilter
+from typing import Any, Dict, List, Optional
+from PIL import Image
 from google import genai
-from google.genai import types
 
-from app.db.database import FirestoreManager, DatabaseManager
+from app.db.database import FirestoreManager
 from app.services.storage_service import StorageService
 from app.services.image_generator import ImageGenerator
 from app.schemas.domain import (
@@ -20,16 +18,14 @@ from app.schemas.domain import (
     ClothingRegionDetectionResult,
     GarmentExtractedDetails,
 )
+from app.utils.interactions_client import create_text_interaction
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
-from app.utils.pricing import extract_usage_metadata, calculate_cost
-from app.utils.json_utils import clean_json_text, parse_json_safely
+from app.utils.pricing import calculate_cost
+from app.utils.json_utils import parse_json_safely
 from app.utils.image_utils import (
-    to_image_part,
-    to_interaction_image_input,
     prepare_interaction_input,
     normalize_bounding_box,
-    get_standard_srgb_profile_bytes,
     standardize_image_to_srgb,
 )
 from app.utils.prompt_loader import (
@@ -59,13 +55,13 @@ class WardrobeService:
         api_key: str,
         storage_dir: Optional[str] = None,
         storage_service: Optional[StorageService] = None,
-        vision_model: str = "gemini-3.5-flash-lite",
-        imagen_model: str = "gemini-3.1-flash-image",
+        vision_model: str = "gemini-4-hydrogen",
+        imagen_model: str = "gemini-nano-banana-3",
         audit_path: Optional[str] = None,
         client: Optional[genai.Client] = None,
         image_generator: Optional[ImageGenerator] = None,
         telemetry: Optional[TelemetryLogger] = None,
-        generation_service: Optional[Any] = None,
+        generation_service: Optional[object] = None,
     ):
         self.db = db_manager
         self.db_manager = db_manager
@@ -81,7 +77,7 @@ class WardrobeService:
             component="wardrobe",
         )
 
-    def _audit(self, event_type: str, request_id: str, **kwargs):
+    def _audit(self, event_type: str, request_id: str, **kwargs: object) -> None:
         try:
             self.telemetry.record_event(
                 event=event_type,
@@ -92,108 +88,8 @@ class WardrobeService:
         except Exception as e:
             logger.warning(f"Failed to write wardrobe audit log: {e}")
 
-    def _clean_json_text(self, text: str) -> str:
-        return clean_json_text(text)
-
-    def _normalize_bbox(self, bbox_raw: Any, img_w: int, img_h: int) -> Optional[List[float]]:
+    def _normalize_bbox(self, bbox_raw: object, img_w: int, img_h: int) -> Optional[List[float]]:
         return normalize_bounding_box(bbox_raw, img_w, img_h)
-
-    def _generate_content_sync(
-        self, contents: List[Any], config: Optional[Any] = None, vision_model: Optional[str] = None
-    ) -> Any:
-        active_model = vision_model or self.vision_model
-
-        use_interactions = False
-        if hasattr(self.client, "interactions") and hasattr(self.client.interactions, "create"):
-            models_gen = getattr(getattr(self.client, "models", None), "generate_content", None)
-            interactions_create = getattr(getattr(self.client, "interactions", None), "create", None)
-
-            models_gen_configured = getattr(models_gen, "_mock_return_value", unittest.mock.DEFAULT) is not unittest.mock.DEFAULT
-            interactions_configured = getattr(interactions_create, "_mock_return_value", unittest.mock.DEFAULT) is not unittest.mock.DEFAULT
-
-            if models_gen_configured and not interactions_configured:
-                use_interactions = False
-            else:
-                use_interactions = True
-
-        if use_interactions:
-            api_input = prepare_interaction_input(contents)
-
-            kwargs: Dict[str, Any] = {
-                "model": active_model,
-                "input": api_input,
-            }
-
-            if config is not None:
-                sys_inst = getattr(config, "system_instruction", None)
-                if sys_inst:
-                    if isinstance(sys_inst, str):
-                        kwargs["system_instruction"] = sys_inst
-                    elif hasattr(sys_inst, "parts"):
-                        kwargs["system_instruction"] = " ".join(
-                            p.text for p in sys_inst.parts if hasattr(p, "text")
-                        )
-                    elif hasattr(sys_inst, "text"):
-                        kwargs["system_instruction"] = sys_inst.text
-
-                mime = getattr(config, "response_mime_type", None)
-                schema = getattr(config, "response_schema", None)
-                if mime == "application/json" or schema is not None:
-                    resp_fmt: Dict[str, Any] = {
-                        "type": "text",
-                        "mime_type": "application/json",
-                    }
-                    if schema is not None:
-                        if hasattr(schema, "model_json_schema"):
-                            resp_fmt["schema"] = schema.model_json_schema()
-                        elif isinstance(schema, dict):
-                            resp_fmt["schema"] = schema
-                        elif isinstance(schema, type):
-                            try:
-                                resp_fmt["schema"] = schema.model_json_schema()
-                            except Exception:
-                                pass
-                    kwargs["response_format"] = resp_fmt
-
-                temp = getattr(config, "temperature", None)
-                if temp is not None:
-                    kwargs["generation_config"] = {"temperature": float(temp)}
-
-            call_func = self.client.interactions.create
-            interaction = call_func(**kwargs)
-
-            if not isinstance(getattr(interaction, "text", None), str):
-                out_text = getattr(interaction, "output_text", None)
-                if not isinstance(out_text, str) and hasattr(interaction, "steps") and interaction.steps:
-                    for step in reversed(interaction.steps):
-                        if getattr(step, "type", "") == "model_output" and hasattr(step, "content"):
-                            for c in getattr(step, "content", []):
-                                if isinstance(c, dict) and "text" in c:
-                                    out_text = c["text"]
-                                elif hasattr(c, "text"):
-                                    out_text = c.text
-                                if isinstance(out_text, str) and out_text:
-                                    break
-                        if isinstance(out_text, str) and out_text:
-                            break
-                try:
-                    interaction.text = out_text if isinstance(out_text, str) else ""
-                except (AttributeError, TypeError):
-                    pass
-            return interaction
-
-        if hasattr(self.client, "models") and hasattr(self.client.models, "generate_content"):
-            kwargs_legacy: Dict[str, Any] = {"model": active_model, "contents": contents}
-            if config is not None:
-                kwargs_legacy["config"] = config
-            gen_func = self.client.models.generate_content
-            return gen_func(**kwargs_legacy)
-
-        raise RuntimeError("Client missing both interactions.create and models.generate_content")
-
-    def _generate_content_async(self, *args, **kwargs):
-        """Backward-compatibility sync alias."""
-        return self._generate_content_sync(*args, **kwargs)
 
     def extract_garment_features(
         self,
@@ -204,22 +100,20 @@ class WardrobeService:
     ) -> Dict[str, Any]:
         active_model = vision_model or self.vision_model
         request_id = f"feat_{uuid.uuid4().hex[:8]}"
-        image_part = to_image_part(crop_bytes)
-        contents = [
-            image_part,
+        api_input = prepare_interaction_input([
+            crop_bytes,
             f"GARMENT TARGET: {label} ({category})\n" + GARMENT_FEATURE_EXTRACTION_PROMPT,
-        ]
-        config = types.GenerateContentConfig(
-            temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=GarmentExtractedDetails,
-        )
+        ])
 
         try:
-            response = self._generate_content_sync(contents, config=config, vision_model=active_model)
-            raw_text = getattr(response, "text", "") or ""
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+                response_mime_type="application/json",
+                response_schema=GarmentExtractedDetails,
+            )
             parsed = parse_json_safely(raw_text, default={})
-            usage_dict = extract_usage_metadata(response)
             cost_info = calculate_cost(
                 model=active_model,
                 prompt_tokens=usage_dict["prompt_token_count"],
@@ -280,13 +174,7 @@ class WardrobeService:
             data=image_bytes,
         )
 
-        image_part = to_image_part(image_bytes)
-        contents = [image_part, WARDROBE_SEGMENTATION_PROMPT]
-        config = types.GenerateContentConfig(
-            temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=WardrobeSegmentationResult,
-        )
+        api_input = prepare_interaction_input([image_bytes, WARDROBE_SEGMENTATION_PROMPT])
 
         self._audit(
             "wardrobe_segmentation_requested",
@@ -297,12 +185,16 @@ class WardrobeService:
         )
 
         try:
-            response = self._generate_content_sync(contents, config=config, vision_model=active_model)
-            raw_text = getattr(response, "text", "") or ""
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+                response_mime_type="application/json",
+                response_schema=WardrobeSegmentationResult,
+            )
             parsed = parse_json_safely(raw_text, default={})
             items_raw = parsed.get("items", []) if isinstance(parsed, dict) else []
 
-            usage_dict = extract_usage_metadata(response)
             cost_info = calculate_cost(
                 model=active_model,
                 prompt_tokens=usage_dict["prompt_token_count"],
@@ -466,7 +358,7 @@ class WardrobeService:
         )
 
         try:
-            upscaled_bytes = generator.generate(
+            gen_result = generator.generate_with_metrics(
                 prompt=prompt,
                 aspect_ratio="1:1",
                 model=active_model,
@@ -475,7 +367,7 @@ class WardrobeService:
                 audit_request_id=request_id,
             )
 
-            upscaled_bytes = standardize_image_to_srgb(upscaled_bytes, target_format="PNG")
+            upscaled_bytes = standardize_image_to_srgb(gen_result.image_bytes, target_format="PNG")
             upscale_filename = f"{item_id}_upscaled.png"
             upscaled_storage_path = self.storage_service.upload_bytes(
                 user_id=user_id,
@@ -484,9 +376,9 @@ class WardrobeService:
                 data=upscaled_bytes,
             )
 
-            metrics = generator.last_call_metrics or {}
-            upscale_cost = float(metrics.get("cost_usd", 0.04))
-            upscale_tokens = int(metrics.get("total_token_count", 1500))
+            metrics = gen_result.metrics or {}
+            upscale_cost = float(metrics.get("cost_usd", 0.0))
+            upscale_tokens = int(metrics.get("total_token_count", 0))
 
             self.db.update_wardrobe_item_upscale(
                 item_id=item_id,
@@ -531,33 +423,34 @@ class WardrobeService:
         vision_model: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         active_model = vision_model or self.vision_model
-        request_id = f"det_{uuid.uuid4().hex[:8]}"
-
-        image_part = to_image_part(image_bytes)
-        contents = [image_part, CLOTHING_REGION_DETECTION_PROMPT]
-        config = types.GenerateContentConfig(
-            temperature=0.1,
-            response_mime_type="application/json",
-            response_schema=ClothingRegionDetectionResult,
-        )
+        api_input = prepare_interaction_input([image_bytes, CLOTHING_REGION_DETECTION_PROMPT])
 
         try:
-            response = self._generate_content_sync(contents, config=config, vision_model=active_model)
-            raw_text = getattr(response, "text", "") or ""
+            raw_text, _ = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+                response_mime_type="application/json",
+                response_schema=ClothingRegionDetectionResult,
+            )
             parsed = parse_json_safely(raw_text, default={})
             regions = parsed.get("regions", []) if isinstance(parsed, dict) else []
 
-            pil_img = Image.open(io.BytesIO(image_bytes))
-            img_w, img_h = pil_img.size
+            with Image.open(io.BytesIO(image_bytes)) as pil_img:
+                img_w, img_h = pil_img.size
 
             normalized_regions = []
-            for r in regions:
-                norm_box = self._normalize_bbox(r.get("bounding_box", {}), img_w, img_h)
+            for idx, r in enumerate(regions, start=1):
+                if not isinstance(r, dict):
+                    continue
+                raw_box = r.get("box_2d") or r.get("bbox") or r.get("bounding_box") or {}
+                norm_box = self._normalize_bbox(raw_box, img_w, img_h)
                 if norm_box:
                     normalized_regions.append({
+                        "id": r.get("id") or f"reg_{idx}",
+                        "label": r.get("label") or r.get("description") or "Clothing region",
                         "category": r.get("category", "tops"),
-                        "description": r.get("description", ""),
-                        "bounding_box": norm_box,
+                        "bbox": norm_box,
                     })
             return normalized_regions
         except Exception as e:
@@ -635,8 +528,16 @@ class WardrobeService:
             raise ValueError(f"Generation '{generation_id}' has no master image path")
         img_bytes = self.storage_service.download_bytes(img_path)
 
-        # Detect regions if pins lack explicit bounding box
-        detected_regions = self.detect_clothing_regions(img_bytes, vision_model=active_model)
+        # Only detect clothing regions if an assignment lacks both explicit region_bbox and drop_position
+        needs_region_lookup = any(
+            isinstance(a, dict) and not a.get("region_bbox") and not a.get("drop_position")
+            for a in assignments
+        )
+        detected_regions = (
+            self.detect_clothing_regions(img_bytes, vision_model=active_model)
+            if needs_region_lookup
+            else []
+        )
 
         created_assignments = []
         for idx, assign in enumerate(assignments):
@@ -650,14 +551,14 @@ class WardrobeService:
             if not region_bbox and detected_regions:
                 # Find matching detected region
                 for dr in detected_regions:
-                    bbox = dr.get("bounding_box", [0, 0, 1, 1])
+                    bbox = dr.get("bbox") or dr.get("bounding_box") or [0, 0, 1, 1]
                     ymin, xmin, ymax, xmax = bbox
                     px = drop_pos.get("x", 0.5)
                     py = drop_pos.get("y", 0.5)
                     if xmin <= px <= xmax and ymin <= py <= ymax:
                         region_bbox = bbox
                         if not target_desc:
-                            target_desc = dr.get("description", "")
+                            target_desc = dr.get("label") or dr.get("description", "")
                         break
 
             assignment_id = f"ca_{uuid.uuid4().hex[:8]}"
@@ -670,7 +571,6 @@ class WardrobeService:
                 "target_description": target_desc,
                 "region_bbox": region_bbox,
             }
-            self.db.create_composition_assignment(user_id=user_id, assignment_data=assign_data)
             created_assignments.append(assign_data)
 
         # Execute Vision grounding with heuristic fallback
@@ -698,12 +598,11 @@ class WardrobeService:
             )
 
         pin_text = "DROPPED GARMENT PINS TO ANALYZE:\n" + "\n".join(pin_lines)
-        image_part = to_image_part(img_bytes)
-        contents = [
-            image_part,
+        api_input = prepare_interaction_input([
+            img_bytes,
             pin_text,
             SUBJECT_GROUNDING_PROMPT,
-        ]
+        ])
 
         self._audit(
             "wardrobe_grounding_request",
@@ -713,14 +612,16 @@ class WardrobeService:
         )
 
         try:
-            response = self._generate_content_sync(contents, vision_model=active_model)
-            usage_dict = extract_usage_metadata(response)
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+            )
             cost_info = calculate_cost(
                 model=active_model,
                 prompt_tokens=usage_dict["prompt_token_count"],
                 candidates_tokens=usage_dict["candidates_token_count"],
             )
-            raw_text = getattr(response, "text", "") or ""
             parsed = parse_json_safely(raw_text, default={})
 
             grounded_list = parsed.get("grounded_pins", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
@@ -780,38 +681,53 @@ class WardrobeService:
         self,
         image_bytes: bytes,
         vision_model: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> str:
         """
         Analyzes an uploaded photograph and reverse-engineers a rich, 4-layer sequential Master Scene Description
-        in evocative prose (matching Step 1's Master Generation Prompt style).
+        in evocative prose (matching Step 1's Master Generation Prompt style), recording usage telemetry and spend.
         """
         if not image_bytes:
             return ""
 
         active_model = vision_model or self.vision_model
         request_id = f"photo_ingest_{uuid.uuid4().hex[:8]}"
-
-        image_part = to_image_part(image_bytes)
-        contents = [
-            image_part,
-            PHOTO_INGESTION_SYSTEM_PROMPT,
-        ]
+        api_input = prepare_interaction_input([image_bytes, PHOTO_INGESTION_SYSTEM_PROMPT])
 
         self._audit("photo_scene_description_request", request_id, model=active_model)
 
         try:
-            response = self._generate_content_sync(contents, vision_model=active_model)
-            raw_text = getattr(response, "text", "") or ""
-            if not raw_text and hasattr(response, "output_text"):
-                raw_text = getattr(response, "output_text", "") or ""
-            prose = raw_text.strip()
-            # Clean any accidental markdown backticks wrapping the whole paragraph
+            raw_text, usage_dict = create_text_interaction(
+                self.client,
+                model=active_model,
+                input_payload=api_input,
+            )
+            cost_info = calculate_cost(
+                model=active_model,
+                prompt_tokens=usage_dict["prompt_token_count"],
+                candidates_tokens=usage_dict["candidates_token_count"],
+            )
+            if user_id and self.db:
+                self.db.add_user_spend(
+                    user_id=user_id,
+                    cost_usd=float(cost_info["cost_usd"]),
+                    tokens=int(usage_dict["total_token_count"]),
+                )
+
+            prose = (raw_text or "").strip()
             if prose.startswith("```") and prose.endswith("```"):
                 prose = prose.strip("`").strip()
                 if prose.lower().startswith("markdown") or prose.lower().startswith("text"):
                     prose = prose.split("\n", 1)[-1].strip()
             prose = sanitize_prompt_for_safety(prose)
-            self._audit("photo_scene_description_success", request_id, prose_length=len(prose))
+            self._audit(
+                "photo_scene_description_success",
+                request_id,
+                model=active_model,
+                prose_length=len(prose),
+                tokens=usage_dict,
+                cost_usd=cost_info["cost_usd"],
+            )
             return prose
         except Exception as e:
             logger.warning(f"Photo scene description generation failed: {e}")

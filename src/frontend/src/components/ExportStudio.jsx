@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Download,
   Sparkles,
@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react';
-import { prepareExport } from '../services/apiClient';
+import { prepareExport, buildApiUrl } from '../services/apiClient';
 import { getBaseResolution, getMasterResolution } from './BaselineSelector';
 
 export default function ExportStudio({
@@ -60,6 +60,11 @@ export default function ExportStudio({
   const [preparedMaster, setPreparedMaster] = useState(
     isAlreadyMaster ? generationResult : null
   );
+
+  useEffect(() => {
+    setPreparedMaster(isAlreadyMaster ? generationResult : null);
+    setErrorMessage(null);
+  }, [generationResult?.generation_id, generationResult?.id, activeBaseline?.id, isAlreadyMaster]);
   const [isPreparing, setIsPreparing] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [isDownloadingOriginal, setIsDownloadingOriginal] = useState(false);
@@ -134,7 +139,10 @@ export default function ExportStudio({
     if (!originalImage) return;
     setIsDownloadingOriginal(true);
     try {
-      const response = await fetch(originalImage);
+      const response = await fetch(buildApiUrl(originalImage));
+      if (!response.ok) {
+        throw new Error(`Failed to fetch original image (${response.status})`);
+      }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -158,7 +166,10 @@ export default function ExportStudio({
     if (!upscaledUrl) return;
     setIsDownloadingUpscaled(true);
     try {
-      const response = await fetch(upscaledUrl);
+      const response = await fetch(buildApiUrl(upscaledUrl));
+      if (!response.ok) {
+        throw new Error(`Failed to fetch upscaled master (${response.status})`);
+      }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

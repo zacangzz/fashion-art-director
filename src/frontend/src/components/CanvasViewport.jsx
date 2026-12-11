@@ -54,13 +54,14 @@ export default function CanvasViewport({
   onUpdatePropBox = null,
   onRemovePropAssignment = null,
 }) {
+  const isSceneOverlayMode = isWardrobeMode || isPropsMode;
   const [zoom, setZoom] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sliderPos, setSliderPos] = useState(50);
-  const [viewMode, setViewMode] = useState('split'); // 'split', 'side_by_side', 'after', 'before'
+  const [viewMode, setViewMode] = useState(() => (isSceneOverlayMode ? 'after' : 'split')); // 'split', 'side_by_side', 'after', 'before'
   const [isPeeking, setIsPeeking] = useState(false);
   const [isPromptExpanded, setIsPromptExpanded] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -181,6 +182,21 @@ export default function CanvasViewport({
     }
   };
 
+  // Keep wardrobe/prop drop zones, pins, and bounding boxes accessible when entering scene overlay modes
+  useEffect(() => {
+    if (isSceneOverlayMode) {
+      setViewMode((prev) => (prev === 'split' || prev === 'side_by_side' ? 'after' : prev));
+    }
+  }, [isSceneOverlayMode]);
+
+  const handleViewportDragOver = (e) => {
+    if (!isSceneOverlayMode) return;
+    if (viewMode === 'split' || viewMode === 'side_by_side') {
+      e.preventDefault();
+      setViewMode('after');
+    }
+  };
+
   const clampPan = useCallback((x, y, currentZoom = zoom) => {
     if (!viewportBoxRef.current) return { x, y };
     const viewportRect = viewportBoxRef.current.getBoundingClientRect();
@@ -192,12 +208,28 @@ export default function CanvasViewport({
     };
   }, [zoom]);
 
-  // Spacebar Hand Tool & Keyboard Deletion Listeners
+  // Spacebar Hand Tool, Escape Fullscreen, Blur/PointerCancel Reset & Keyboard Deletion Listeners
   useEffect(() => {
     const handleKeyDown = (e) => {
-      const tag = e.target?.tagName?.toLowerCase();
-      const isTyping = tag === 'input' || tag === 'textarea' || e.target?.isContentEditable;
-      if (isTyping) return;
+      if (e.key === 'Escape' && isFullscreen) {
+        e.preventDefault();
+        setIsFullscreen(false);
+        return;
+      }
+
+      const target = e.target;
+      const tag = target?.tagName?.toLowerCase();
+      const isInteractiveOrEditable =
+        tag === 'button' ||
+        tag === 'select' ||
+        tag === 'input' ||
+        tag === 'textarea' ||
+        target?.isContentEditable ||
+        target?.contentEditable === 'true' ||
+        target?.getAttribute?.('contenteditable') === '' ||
+        target?.getAttribute?.('contenteditable') === 'true' ||
+        Boolean(target?.closest?.('button, select, input, textarea, [contenteditable="true"], [contenteditable=""]'));
+      if (isInteractiveOrEditable) return;
 
       if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();
@@ -227,23 +259,27 @@ export default function CanvasViewport({
       }
     };
 
-    const handleWindowBlur = () => {
+    const handleInteractionCancel = () => {
       setIsSpacePressed(false);
       isSpacePressedRef.current = false;
       setIsPanning(false);
       isPanningRef.current = false;
       setDraggingPinNumber(null);
+      setResizingPropCorner(null);
+      setPropDragStart(null);
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('blur', handleInteractionCancel);
+    window.addEventListener('pointercancel', handleInteractionCancel);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('blur', handleInteractionCancel);
+      window.removeEventListener('pointercancel', handleInteractionCancel);
     };
-  }, [selectedPinNumber, onRemovePin, selectedPropPin, onRemovePropAssignment]);
+  }, [selectedPinNumber, onRemovePin, selectedPropPin, onRemovePropAssignment, isFullscreen]);
 
   const handleViewportMouseDown = (e) => {
     if (isSpacePressedRef.current || e.button === 1) {
@@ -473,6 +509,7 @@ export default function CanvasViewport({
         onMouseMove={handleViewportMouseMove}
         onMouseUp={handleViewportMouseUp}
         onMouseLeave={handleViewportMouseUp}
+        onDragOver={handleViewportDragOver}
       >
         {hasComparison && viewMode === 'split' && !isPeeking ? (
           /* Split Slider Viewport */
@@ -800,9 +837,10 @@ export default function CanvasViewport({
             </button>
             <button
               type="button"
-              className="viewport-control-btn"
+              className={`viewport-control-btn ${isFullscreen ? 'active' : ''}`}
               onClick={() => setIsFullscreen(!isFullscreen)}
               title="Toggle Fullscreen View"
+              aria-pressed={isFullscreen}
             >
               <Maximize2 size={15} />
             </button>

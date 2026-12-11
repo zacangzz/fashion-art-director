@@ -109,3 +109,35 @@ def test_image_generator_transient_retry():
     assert len(output) > 0
     assert mock_client.interactions.create.call_count == 2
 
+
+def test_image_generator_nano_banana_3_defaults_and_params():
+    from app.services.image_generator import resolve_model_image_size
+
+    img = Image.new("RGB", (100, 100), color=(0, 0, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+
+    mock_client = MagicMock()
+    mock_interaction = MagicMock()
+    mock_interaction.output_image = MagicMock(data=raw_bytes)
+    mock_interaction.usage_metadata = MagicMock(prompt_token_count=100, candidates_token_count=0, total_token_count=100)
+    mock_client.interactions.create.return_value = mock_interaction
+
+    generator = ImageGenerator(client=mock_client)
+    assert generator.default_model == "gemini-nano-banana-3"
+    assert resolve_model_image_size("gemini-nano-banana-3", "512px") == "1K"
+    assert resolve_model_image_size("gemini-nano-banana-3", "0.5K") == "1K"
+    assert resolve_model_image_size("gemini-nano-banana-3", "4K") == "4K"
+    assert resolve_model_image_size("gemini-nano-banana-3", "8K") == "8K"
+
+    generator.generate(
+        prompt="A couture gown",
+        aspect_ratio="2:3",
+        temperature=1.0,
+        image_size="4K",
+    )
+    call_kwargs = mock_client.interactions.create.call_args.kwargs
+    assert call_kwargs["model"] == "gemini-nano-banana-3"
+    assert "generation_config" not in call_kwargs
+

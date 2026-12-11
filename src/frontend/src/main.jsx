@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
-import ObservabilityPage from './pages/ObservabilityPage.jsx';
 import { AuthProvider } from './contexts/AuthContext.jsx';
 import './index.css';
+
+const ObservabilityPage = lazy(() => import('./pages/ObservabilityPage.jsx'));
 
 function Root() {
   const [currentPath, setCurrentPath] = useState(() => {
@@ -31,7 +32,11 @@ function Root() {
     currentPath.includes('#/observability');
 
   if (isTelemetry) {
-    return <ObservabilityPage />;
+    return (
+      <Suspense fallback={<div className="loading-screen">Loading telemetry...</div>}>
+        <ObservabilityPage />
+      </Suspense>
+    );
   }
 
   return <App />;

@@ -1,4 +1,4 @@
-The user has updated the 9-category visual levers for this scene. Synthesize a definitive Master Generation Prompt reflecting these active creative directives for Google's multimodal Gemini Image models ("Nano Banana" / gemini-3.1-flash-image family).
+The user has updated the 9-category visual levers for this scene. Synthesize a definitive Master Generation Prompt reflecting these active creative directives for Google's multimodal Gemini Image models ("Nano Banana 3" / gemini-nano-banana-3 family).
 
 <visual_levers>
 {CATEGORIES_JSON}

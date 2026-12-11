@@ -1,9 +1,12 @@
-import os
+"""Unified local-disk and Google Cloud Storage persistence with path-traversal protection."""
+
 import io
 import mimetypes
-from datetime import timedelta
-from typing import Optional, Any
+import os
+from pathlib import Path
+from typing import Any, Optional
 from PIL import Image
+from app.utils.image_signing import build_signed_image_url, normalize_storage_path
 from app.utils.logger import get_logger
 
 logger = get_logger("storage_service")
@@ -29,15 +32,19 @@ class StorageService:
             os.makedirs(self.storage_dir, exist_ok=True)
 
     def _get_storage_path(self, user_id: str, category: str, filename: str) -> str:
-        clean_cat = category.strip("/")
-        clean_fn = filename.lstrip("/")
-        return f"{user_id}/{clean_cat}/{clean_fn}"
+        clean_user = normalize_storage_path(user_id)
+        clean_cat = normalize_storage_path(category)
+        clean_fn = normalize_storage_path(filename)
+        return normalize_storage_path(f"{clean_user}/{clean_cat}/{clean_fn}")
 
     def get_local_file_path(self, relative_path: str) -> str:
-        """Returns the absolute or storage_dir-relative local filesystem path."""
-        if os.path.isabs(relative_path):
-            return relative_path
-        return os.path.join(self.storage_dir, relative_path.lstrip("/"))
+        """Resolves a storage key strictly inside `self.storage_dir`, raising ValueError on traversal."""
+        clean_path = normalize_storage_path(relative_path)
+        base_dir = Path(self.storage_dir).resolve()
+        target = (base_dir / clean_path).resolve()
+        if not target.is_relative_to(base_dir):
+            raise ValueError("Path traversal outside storage directory is not allowed.")
+        return str(target)
 
     def upload_bytes(
         self,
@@ -99,47 +106,40 @@ class StorageService:
         )
 
     def download_bytes(self, storage_path: str) -> bytes:
-        if os.path.isabs(storage_path) and os.path.exists(storage_path):
-            with open(storage_path, "rb") as f:
-                return f.read()
-
+        clean_path = normalize_storage_path(storage_path)
         if self.is_local:
-            local_full_path = self.get_local_file_path(storage_path)
+            local_full_path = self.get_local_file_path(clean_path)
             if not os.path.exists(local_full_path):
-                if os.path.exists(storage_path):
-                    with open(storage_path, "rb") as f:
-                        return f.read()
                 raise FileNotFoundError(f"File not found in local storage: {local_full_path}")
             with open(local_full_path, "rb") as f:
                 return f.read()
-        else:
-            if self.bucket is None:
-                raise RuntimeError("Cloud Storage bucket is not configured for hosted environment.")
-            blob = self.bucket.blob(storage_path)
-            if not blob.exists():
-                raise FileNotFoundError(f"Blob gs://{getattr(self.bucket, 'name', 'bucket')}/{storage_path} does not exist.")
-            return blob.download_as_bytes()
+
+        if self.bucket is None:
+            raise RuntimeError("Cloud Storage bucket is not configured for hosted environment.")
+        blob = self.bucket.blob(clean_path)
+        if not blob.exists():
+            raise FileNotFoundError(f"Blob gs://{getattr(self.bucket, 'name', 'bucket')}/{clean_path} does not exist.")
+        return blob.download_as_bytes()
 
     def get_signed_download_url(self, storage_path: str, expiration_minutes: int = 60) -> str:
         """
-        Returns the unified delivery URL path for an image.
-        In both local and hosted environments, images are served via `/api/images/{storage_path}`.
+        Returns a signed `/api/images/{storage_path}?exp=...&sig=...` delivery URL.
         """
-        clean_path = storage_path.lstrip("/")
-        return f"/api/images/{clean_path}"
+        return build_signed_image_url(storage_path, ttl_seconds=max(60, int(expiration_minutes) * 60))
 
     def delete_file(self, storage_path: str) -> bool:
+        clean_path = normalize_storage_path(storage_path)
         if self.is_local:
-            local_full_path = self.get_local_file_path(storage_path)
+            local_full_path = self.get_local_file_path(clean_path)
             if os.path.exists(local_full_path):
                 os.remove(local_full_path)
                 return True
             return False
-        else:
-            if self.bucket is None:
-                return False
-            blob = self.bucket.blob(storage_path)
-            if blob.exists():
-                blob.delete()
-                return True
+
+        if self.bucket is None:
             return False
+        blob = self.bucket.blob(clean_path)
+        if blob.exists():
+            blob.delete()
+            return True
+        return False

@@ -13,17 +13,15 @@ def test_config_defaults(monkeypatch):
     assert settings.GCS_BUCKET == "image-gen-studio-local-bucket"
     assert settings.DAILY_SPEND_CAP_USD == 20.0
     assert settings.ENVIRONMENT == "local"
-    assert settings.VISION_MODEL == "gemini-3.5-flash-lite"
-    assert settings.IMAGEN_MODEL == "gemini-3-pro-image"
-    assert settings.INPAINT_MODEL == "gemini-3-pro-image"
+    assert settings.VISION_MODEL == "gemini-4-hydrogen"
+    assert settings.IMAGEN_MODEL == "gemini-nano-banana-3"
+    assert not hasattr(settings, "INPAINT_MODEL")
 
 def test_empty_env_model_fallback():
     settings = Settings(
         VISION_MODEL="",
         IMAGEN_MODEL="",
-        INPAINT_MODEL="",
         _env_file=None,
     )
-    assert settings.VISION_MODEL == "gemini-3.5-flash-lite"
-    assert settings.IMAGEN_MODEL == "gemini-3-pro-image"
-    assert settings.INPAINT_MODEL == "gemini-3-pro-image"
+    assert settings.VISION_MODEL == "gemini-4-hydrogen"
+    assert settings.IMAGEN_MODEL == "gemini-nano-banana-3"

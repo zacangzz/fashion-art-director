@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Shirt,
   Upload,
@@ -33,6 +33,7 @@ export default function WardrobePanel({
   assignments = [],
   onAddAssignment,
   onRemoveAssignment,
+  onRemoveAssignmentsByItemId,
   onClearAssignments,
   onCompose,
   isComposing = false,
@@ -41,6 +42,7 @@ export default function WardrobePanel({
 }) {
   const [items, setItems] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -48,36 +50,11 @@ export default function WardrobePanel({
   const [previewItemId, setPreviewItemId] = useState(null);
   const fileInputRef = useRef(null);
 
-  // Load wardrobe library items on mount or when panel opens
-  useEffect(() => {
-    if (isOpen) {
-      loadItems();
-    }
-  }, [isOpen]);
+  const hasPendingUpscale = items.some(
+    (item) => item.upscale_status === 'pending' || item.upscale_status === 'processing'
+  );
 
-  // Auto-poll while any garments are pending or processing AI detail upscaling
-  useEffect(() => {
-    if (!isOpen) return;
-    const hasPendingUpscale = items.some(
-      (item) => item.upscale_status === 'pending' || item.upscale_status === 'processing'
-    );
-    if (!hasPendingUpscale) return;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetchWardrobeItems();
-        if (res.items) {
-          setItems(res.items);
-        }
-      } catch (err) {
-        console.warn('Failed to poll wardrobe items status:', err);
-      }
-    }, 2500);
-
-    return () => clearInterval(interval);
-  }, [isOpen, items]);
-
-  const loadItems = async () => {
+  const loadItems = useCallback(async () => {
     try {
       setIsLoading(true);
       setErrorMessage(null);
@@ -87,8 +64,38 @@ export default function WardrobePanel({
       setErrorMessage(err.message || 'Failed to load wardrobe library.');
     } finally {
       setIsLoading(false);
+      setHasLoaded(true);
     }
-  };
+  }, []);
+
+  // Load wardrobe library items on mount or when panel opens
+  useEffect(() => {
+    if (isOpen) {
+      loadItems();
+    }
+  }, [isOpen, loadItems]);
+
+  // Auto-poll while any garments are pending or processing AI detail upscaling
+  useEffect(() => {
+    if (!isOpen || !hasPendingUpscale) return;
+    let cancelled = false;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetchWardrobeItems();
+        if (!cancelled && res.items) {
+          setItems(res.items);
+        }
+      } catch (err) {
+        console.warn('Failed to poll wardrobe items status:', err);
+      }
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isOpen, hasPendingUpscale]);
 
   const handleFileUpload = async (e) => {
     const files = e.target.files;
@@ -112,21 +119,26 @@ export default function WardrobePanel({
     }
   };
 
-  const handleDeleteItem = async (e, id) => {
-    e.stopPropagation();
-    if (!window.confirm('Remove this garment from your wardrobe library?')) return;
+  const handleDeleteItem = async (e, id, skipConfirm = false) => {
+    e?.stopPropagation?.();
+    if (!skipConfirm && !window.confirm('Remove this garment from your wardrobe library?')) return;
     try {
       await deleteWardrobeItem(id);
       setItems((prev) => prev.filter((item) => item.id !== id));
       if (previewItemId === id) {
         setPreviewItemId(null);
       }
-      // Remove any active assignment using this item
-      assignments.forEach((asgn) => {
-        if (asgn.wardrobe_item_id === id) {
-          onRemoveAssignment?.(asgn.pin_number);
-        }
-      });
+      if (onRemoveAssignmentsByItemId) {
+        onRemoveAssignmentsByItemId(id);
+      } else {
+        // Remove matching assignments in descending pin order so earlier removals don't shift indices
+        assignments
+          .filter((asgn) => asgn.wardrobe_item_id === id)
+          .sort((a, b) => b.pin_number - a.pin_number)
+          .forEach((asgn) => {
+            onRemoveAssignment?.(asgn.pin_number);
+          });
+      }
     } catch (err) {
       setErrorMessage(err.message || 'Failed to delete garment.');
     }
@@ -161,6 +173,16 @@ export default function WardrobePanel({
   const filteredItems = selectedCategory === 'all'
     ? items
     : items.filter((item) => (item.category || 'tops').toLowerCase() === selectedCategory);
+
+  const validAssignments = assignments.filter((a) => {
+    if (!a || !a.wardrobe_item_id) return false;
+    if (hasLoaded) {
+      return items.some((item) => item.id === a.wardrobe_item_id);
+    }
+    return true;
+  });
+  const isComposeDisabled =
+    validAssignments.length === 0 || isComposing || hasPendingUpscale || !activeGenerationId;
 
   if (!isOpen) return null;
 
@@ -506,7 +528,8 @@ export default function WardrobePanel({
         <button
           type="button"
           className="btn-primary compose-btn"
-          disabled={assignments.length === 0 || isComposing || !activeGenerationId}
+          disabled={isComposeDisabled}
+          title={hasPendingUpscale ? 'Waiting for 4K upscaling to complete...' : undefined}
           onClick={() => onCompose?.(customInstruction)}
         >
           {isComposing ? (
@@ -518,9 +541,9 @@ export default function WardrobePanel({
             <>
               <Sparkles size={14} />
               <span>
-                {assignments.length === 0
+                {validAssignments.length === 0
                   ? 'Drag Garments to Viewport'
-                  : `Compose Swaps (${assignments.length} item${assignments.length !== 1 ? 's' : ''})`}
+                  : `Compose Swaps (${validAssignments.length} item${validAssignments.length !== 1 ? 's' : ''})`}
               </span>
             </>
           )}
@@ -534,7 +557,7 @@ export default function WardrobePanel({
         items={filteredItems}
         initialItemId={previewItemId}
         onAddAssignment={onAddAssignment}
-        onDeleteItem={handleDeleteItem}
+        onDeleteItem={(e, id) => handleDeleteItem(e, id, true)}
         onUpdateItem={(updated) => {
           setItems((prev) =>
             prev.map((it) => (it.id === updated.id ? { ...it, ...updated } : it))

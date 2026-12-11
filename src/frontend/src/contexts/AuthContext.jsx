@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -37,40 +37,53 @@ export function AuthProvider({ children }) {
   const [userProfile, setUserProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isDevBypass, setIsDevBypass] = useState(() => localStorage.getItem("dev_bypass_auth") === "true");
+  const inFlightSyncRef = useRef(null);
 
-  const syncUserProfile = useCallback(async (user) => {
+  const syncUserProfile = useCallback(async (user, { force = false } = {}) => {
     if (!user && !localStorage.getItem("dev_bypass_auth")) {
       setUserProfile(null);
       return;
     }
-    try {
-      const profile = await fetchCurrentUserProfile();
-      setUserProfile(profile);
-    } catch (err) {
-      console.warn("Failed to fetch user profile:", err);
-      // Fallback profile if backend unreachable
-      if (user) {
-        setUserProfile({
-          id: user.uid,
-          uid: user.uid,
-          email: user.email,
-          display_name: user.displayName || user.email?.split("@")[0] || "Studio User",
-          photo_url: user.photoURL,
-          role: "user",
-          status: "pending_invite",
-          is_approved: false,
-          is_admin: false,
-          is_proxy: false,
-          proxied_by: null,
-          real_user: null,
-        });
-      }
+    const syncKey = `${user?.uid || "dev"}:${getProxyUserId() || "self"}`;
+    if (!force && inFlightSyncRef.current?.key === syncKey) {
+      return inFlightSyncRef.current.promise;
     }
+
+    const requestPromise = (async () => {
+      try {
+        const profile = await fetchCurrentUserProfile();
+        setUserProfile(profile);
+      } catch (err) {
+        console.warn("Failed to fetch user profile:", err);
+        if (user) {
+          setUserProfile({
+            id: user.uid,
+            uid: user.uid,
+            email: user.email,
+            display_name: user.displayName || user.email?.split("@")[0] || "Studio User",
+            photo_url: user.photoURL,
+            role: "user",
+            status: "pending_invite",
+            is_approved: false,
+            is_admin: false,
+            is_proxy: false,
+            proxied_by: null,
+            real_user: null,
+          });
+        }
+      } finally {
+        if (inFlightSyncRef.current?.promise === requestPromise) {
+          inFlightSyncRef.current = null;
+        }
+      }
+    })();
+
+    inFlightSyncRef.current = { key: syncKey, promise: requestPromise };
+    return requestPromise;
   }, []);
 
   useEffect(() => {
-    // Check if dev bypass active
-    if (localStorage.getItem("dev_bypass_auth") === "true") {
+    if (isDevBypass || localStorage.getItem("dev_bypass_auth") === "true") {
       const devUser = {
         uid: "local_dev_user",
         email: "developer@local.studio",
@@ -78,9 +91,11 @@ export function AuthProvider({ children }) {
         photoURL: null,
       };
       setCurrentUser(devUser);
-      setIsDevBypass(true);
+      if (!isDevBypass) {
+        setIsDevBypass(true);
+      }
       syncUserProfile(devUser).finally(() => setLoading(false));
-      return;
+      return undefined;
     }
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -94,7 +109,7 @@ export function AuthProvider({ children }) {
     });
 
     return unsubscribe;
-  }, [syncUserProfile]);
+  }, [isDevBypass, syncUserProfile]);
 
   const signInWithGoogle = async () => {
     clearProxyUserId();
@@ -160,16 +175,16 @@ export function AuthProvider({ children }) {
     if (!targetUser) return;
     const targetId = targetUser.id || targetUser.uid || targetUser.email;
     setProxyUserId(targetId);
-    await syncUserProfile(currentUser);
+    await syncUserProfile(currentUser, { force: true });
   };
 
   const stopProxy = async () => {
     clearProxyUserId();
-    await syncUserProfile(currentUser);
+    await syncUserProfile(currentUser, { force: true });
   };
 
   const refreshUserProfile = async () => {
-    await syncUserProfile(currentUser);
+    await syncUserProfile(currentUser, { force: true });
   };
 
   const getIdToken = async () => {

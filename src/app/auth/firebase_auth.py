@@ -1,7 +1,9 @@
-from fastapi import Request, HTTPException, status
+"""Firebase JWT authentication, whitelist enforcement, and admin proxy resolution."""
+
+from fastapi import Depends, HTTPException, Request, status
 from firebase_admin import auth
 from app.config import get_settings
-from app.dependencies import get_db_manager
+from app.dependencies import enforce_daily_spend_cap, get_db_manager
 from app.utils.logger import get_logger
 
 logger = get_logger("auth")
@@ -27,14 +29,12 @@ def get_raw_user(request: Request) -> dict:
     settings = get_settings()
     path = request.url.path
 
-    # Public route check
+    # Public route check (images are protected separately via HMAC signatures)
     if (
         path in PUBLIC_ROUTES
         or path.startswith("/assets/")
         or path.startswith("/api/images/")
         or path.startswith("/api/models")
-        or path.startswith("/api/wardrobe/sources/")
-        or (path.startswith("/api/wardrobe/items/") and ("/image" in path or "/upscaled-image" in path))
         or path == "/favicon.ico"
     ):
         auth_header = request.headers.get("Authorization")
@@ -70,18 +70,20 @@ def get_raw_user(request: Request) -> dict:
         }
 
     try:
-        decoded_token = auth.verify_id_token(token)
+        decoded_token = auth.verify_id_token(token, check_revoked=True)
         return {
             "uid": decoded_token["uid"],
             "email": decoded_token.get("email"),
+            "email_verified": bool(decoded_token.get("email_verified", False)),
             "name": decoded_token.get("name"),
             "picture": decoded_token.get("picture"),
             "is_anonymous": False,
         }
     except Exception as exc:
+        logger.warning(f"JWT verification failed: {exc}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired authentication session: {exc}",
+            detail="Invalid or expired authentication session.",
         )
 
 
@@ -145,32 +147,30 @@ def get_current_user_profile(request: Request) -> dict:
     else:
         try:
             db = get_db_manager()
-            is_bootstrap_admin = settings.is_admin_email(email)
-            caller_record = db.activate_user_on_login(
-                uid=uid,
-                email=email,
-                display_name=name,
-                photo_url=picture,
-                is_bootstrap_admin=is_bootstrap_admin,
-            )
+            email_verified = raw_user.get("email_verified", False)
+            is_bootstrap_admin = bool(email_verified and settings.is_admin_email(email))
+            is_auth_me = request.url.path == "/api/auth/me"
+            existing = None if is_auth_me else db.get_user(uid)
+            if existing is not None:
+                caller_record = existing
+            else:
+                caller_record = db.activate_user_on_login(
+                    uid=uid,
+                    email=email,
+                    display_name=name,
+                    photo_url=picture,
+                    is_bootstrap_admin=is_bootstrap_admin,
+                    email_verified=bool(email_verified),
+                )
             caller_record["uid"] = caller_record.get("id", uid)
             caller_record["is_approved"] = caller_record.get("status") == "approved"
             caller_record["is_admin"] = caller_record.get("role") == "admin"
         except Exception as exc:
-            logger.warning(f"Failed to load or activate user in DB ({uid}): {exc}")
-            # Fallback profile if DB lookup fails
-            is_bootstrap = settings.is_admin_email(email)
-            caller_record = {
-                "id": uid,
-                "uid": uid,
-                "email": email,
-                "display_name": name or email.split("@")[0],
-                "photo_url": picture,
-                "role": "admin" if is_bootstrap else "user",
-                "status": "approved" if is_bootstrap else "pending_invite",
-                "is_approved": is_bootstrap,
-                "is_admin": is_bootstrap,
-            }
+            logger.error(f"Failed to load or activate user in DB ({uid}): {exc}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication service temporarily unavailable.",
+            )
 
     # Check for proxy / impersonation header
     proxy_target_id = request.headers.get("X-Proxy-User-Id") or request.headers.get("X-Impersonate-User-Id")
@@ -184,8 +184,10 @@ def get_current_user_profile(request: Request) -> dict:
         caller_record["real_user"] = None
         return caller_record
 
-    # Verify that the authentic caller has admin privileges
-    if not caller_record.get("is_admin") and caller_record.get("role") != "admin":
+    # Verify that the authentic caller is an approved administrator
+    if caller_record.get("status") != "approved" or (
+        not caller_record.get("is_admin") and caller_record.get("role") != "admin"
+    ):
         logger.warning(
             f"Unauthorized proxy attempt: user '{caller_record.get('email')}' attempted to proxy '{proxy_target_id}'"
         )
@@ -284,20 +286,42 @@ def get_current_user(request: Request) -> dict:
 
 def get_admin_user(request: Request) -> dict:
     """
-    Dependency for administrator-only routes (user management, whitelist control).
-    Grants access if current profile is admin OR if the authentic caller who is proxying is admin.
+    Dependency for administrator-only routes (user management, whitelist control, telemetry).
+    Always validates and returns the authentic approved admin caller, even when proxying.
     """
     profile = get_current_user_profile(request)
+    actor = profile.get("real_user") if profile.get("is_proxy") else profile
 
-    # If effective profile is admin
-    if profile.get("role") == "admin":
-        return profile
-
-    # If proxying as a non-admin, verify that the real caller is an admin
-    if profile.get("is_proxy") and profile.get("real_user", {}).get("role") == "admin":
-        return profile.get("real_user")
+    if (
+        isinstance(actor, dict)
+        and actor.get("status") == "approved"
+        and actor.get("role") == "admin"
+    ):
+        return actor
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Administrative privileges required to access this resource.",
     )
+
+
+def check_daily_spend_cap(
+    request: Request,
+    user: dict = Depends(get_current_user),
+) -> None:
+    """FastAPI dependency enforcing per-user `DAILY_SPEND_CAP_USD` before paid AI calls."""
+    settings = get_settings()
+    if float(settings.DAILY_SPEND_CAP_USD or 0.0) <= 0:
+        return
+
+    override = request.app.dependency_overrides.get(get_db_manager)
+    if override is not None:
+        db_manager = override()
+    else:
+        try:
+            db_manager = get_db_manager()
+        except Exception as exc:
+            logger.warning(f"Skipping spend cap check (DB unavailable): {exc}")
+            return
+
+    enforce_daily_spend_cap(db_manager, user["uid"])

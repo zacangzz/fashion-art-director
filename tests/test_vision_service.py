@@ -25,7 +25,7 @@ def test_extract_tag_studio_state_mocked():
     }
     mock_response = MagicMock()
     mock_response.text = json.dumps(extracted_payload)
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -50,7 +50,7 @@ def test_extract_tag_studio_state_preserves_locked_categories():
     }
     mock_response = MagicMock()
     mock_response.text = json.dumps(extracted_payload)
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     existing_categories = {
         "camera_optics": [
@@ -76,7 +76,7 @@ def test_extract_tag_studio_state_fallback_when_empty():
     mock_client = MagicMock()
     mock_response = MagicMock()
     mock_response.text = "invalid json response"
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -97,7 +97,7 @@ def test_extract_scene_schema_backwards_compatibility():
             "lighting": [{"label": "soft diffused window light", "weight": 1.0}]
         }
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -123,7 +123,7 @@ def test_resync_prompt_from_levers():
             }
         ]
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -151,7 +151,7 @@ def test_resync_levers_from_prompt():
         },
         "conflicts": []
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -180,7 +180,7 @@ def test_check_prompt_conflicts():
             }
         ]
     })
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("app.services.vision_service.genai.Client", return_value=mock_client):
         service = VisionService(api_key="fake_key", model_name="gemini-3.5-flash-lite", client=mock_client)
@@ -195,3 +195,23 @@ def test_check_prompt_conflicts():
         assert len(conflicts) == 1
         assert conflicts[0]["severity"] == "critical"
         assert "Contradictory" in conflicts[0]["explanation"]
+
+
+def test_vision_service_interactions_uses_low_thinking_and_omits_temperature():
+    mock_client = MagicMock()
+    mock_interaction = MagicMock()
+    mock_interaction.text = json.dumps({
+        "narrative": "Editorial look",
+        "categories": {"lighting": [{"label": "soft daylight", "weight": 1.0}]},
+    })
+    mock_client.interactions.create.return_value = mock_interaction
+
+    service = VisionService(api_key="fake_key", client=mock_client)
+    assert service.model_name == "gemini-4-hydrogen"
+
+    service.extract_tag_studio_state([b"fake_image_bytes"])
+    assert mock_client.interactions.create.called
+    call_kwargs = mock_client.interactions.create.call_args.kwargs
+    assert call_kwargs["model"] == "gemini-4-hydrogen"
+    assert call_kwargs["generation_config"] == {"thinking_level": "low"}
+    assert "temperature" not in call_kwargs["generation_config"]

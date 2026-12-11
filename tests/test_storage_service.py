@@ -97,7 +97,19 @@ def test_storage_missing_blob_raises_404(storage_service):
 def test_storage_signed_url_generation(fake_bucket):
     prod_service = StorageService(bucket=fake_bucket, environment="production")
     url = prod_service.get_signed_download_url("user_123/generations/test.png", expiration_minutes=60)
-    assert url == "/api/images/user_123/generations/test.png"
+    assert url.startswith("/api/images/user_123/generations/test.png?")
+    assert "exp=" in url
+    assert "sig=" in url
+
+
+def test_storage_blocks_path_traversal(tmp_path):
+    svc = StorageService(bucket=None, environment="local", storage_dir=str(tmp_path))
+    with pytest.raises(ValueError):
+        svc.get_local_file_path("/etc/passwd")
+    with pytest.raises(ValueError):
+        svc.download_bytes("/etc/passwd")
+    with pytest.raises(ValueError):
+        svc.download_bytes("../secret.png")
 
 
 def test_storage_delete_file(storage_service):

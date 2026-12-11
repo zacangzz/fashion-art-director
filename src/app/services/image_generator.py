@@ -1,12 +1,14 @@
-import io
+"""Synchronous Google GenAI Interactions API wrapper for image generation, editing, and inpainting."""
+
+import binascii
+from dataclasses import dataclass
 import time
 import base64
 import random
 import hashlib
-from typing import Any, Dict, List, Optional, Union
-from PIL import Image
+import threading
+from typing import Callable, Dict, List, Optional, TypeVar, Union
 from google import genai
-from google.genai import types
 
 from app.utils.logger import get_logger
 from app.utils.telemetry import TelemetryLogger
@@ -28,21 +30,59 @@ LITE_IMAGE_MODELS = {
 }
 
 
+_T = TypeVar("_T")
+
+
+@dataclass(frozen=True)
+class ImageGenerationResult:
+    """Immutable result container returned by `ImageGenerator.generate_with_metrics`."""
+
+    image_bytes: bytes
+    metrics: Dict[str, object]
+
+
+def _default_metrics() -> Dict[str, object]:
+    return {
+        "cost_usd": 0.0,
+        "total_token_count": 0,
+        "prompt_tokens": 0,
+        "candidates_tokens": 0,
+    }
+
+
+def _decode_image_data(raw_val: Union[bytes, str]) -> bytes:
+    """Decodes raw API image payload, raising ValueError on malformed base64."""
+    if isinstance(raw_val, bytes):
+        return raw_val
+    if isinstance(raw_val, str):
+        try:
+            return base64.b64decode(raw_val, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Invalid base64 image payload returned from GenAI API.") from exc
+    raise ValueError(f"Unsupported image payload type: {type(raw_val).__name__}")
+
+
 def resolve_model_image_size(model_name: str, requested_size: Optional[str] = "4K") -> Optional[str]:
     """
-    Returns the appropriate image_size for the given model.
-    Lite models only support standard 1K (and 512px) resolution; requesting 2K or 4K causes Google API 404 Entity Not Found.
-    Standard/Pro models (gemini-3.1-flash-image, gemini-3-pro-image) support 1K, 2K, 4K.
+    Returns the normalized `image_size` for the given model.
+    - Lite models (`gemini-3.1-flash-lite-image`) clamp 2K/4K/8K to 1K.
+    - Nano Banana 3 (`gemini-nano-banana-3`) supports 1K, 2K, 4K, 8K (512px/0.5K clamp to 1K).
+    - Non-NB3 models clamp 8K to 4K.
     """
     if not requested_size:
         return None
 
-    clean_model = model_name.lower().strip()
+    clean_size = str(requested_size).strip().upper()
+    clean_model = (model_name or "").lower().strip()
     if clean_model in LITE_IMAGE_MODELS or "lite" in clean_model:
-        if requested_size in ("2K", "4K"):
+        if clean_size in ("2K", "4K", "8K"):
             return "1K"
-        return requested_size
-    return requested_size
+        return "512px" if clean_size == "512PX" else clean_size
+    if "nano-banana" in clean_model and clean_size in ("512PX", "0.5K", "512"):
+        return "1K"
+    if clean_size == "8K" and "nano-banana-3" not in clean_model:
+        return "4K"
+    return "512px" if clean_size == "512PX" else clean_size
 
 
 class ImageGenerator:
@@ -54,27 +94,34 @@ class ImageGenerator:
     def __init__(
         self,
         client: genai.Client,
-        default_model: str = "gemini-3-pro-image",
+        default_model: str = "gemini-nano-banana-3",
         telemetry: Optional[TelemetryLogger] = None,
     ):
         self.client = client
         self.default_model = default_model
         self.telemetry = telemetry
-        self.last_call_metrics: Dict[str, Any] = {
-            "cost_usd": 0.0,
-            "total_token_count": 0,
-            "prompt_tokens": 0,
-            "candidates_tokens": 0,
-        }
+        self._thread_local = threading.local()
+
+    @property
+    def last_call_metrics(self) -> Dict[str, object]:
+        metrics = getattr(self._thread_local, "last_call_metrics", None)
+        if metrics is None:
+            metrics = _default_metrics()
+            self._thread_local.last_call_metrics = metrics
+        return metrics
+
+    @last_call_metrics.setter
+    def last_call_metrics(self, value: Dict[str, object]) -> None:
+        self._thread_local.last_call_metrics = dict(value) if value is not None else _default_metrics()
 
     def _execute_with_retry(
         self,
-        func: Any,
-        *args: Any,
+        func: Callable[..., _T],
+        *args: object,
         max_retries: int = 2,
         initial_backoff: float = 1.5,
-        **kwargs: Any,
-    ) -> Any:
+        **kwargs: object,
+    ) -> _T:
         last_exc = None
         for attempt in range(max_retries):
             try:
@@ -111,7 +158,7 @@ class ImageGenerator:
         if last_exc:
             raise last_exc
 
-    def generate(
+    def generate_with_metrics(
         self,
         prompt: str,
         aspect_ratio: str = "2:3",
@@ -122,10 +169,11 @@ class ImageGenerator:
         temperature: Optional[float] = None,
         image_size: str = "4K",
         audit_request_id: Optional[str] = None,
-    ) -> bytes:
+        append_suffix: bool = True,
+    ) -> ImageGenerationResult:
         """
-        Generates or edits an image synchronously using Google GenAI Interactions API.
-        Automatically negotiates resolution capability (e.g. 1K for lite models, 4K for pro/flash).
+        Generates or edits an image synchronously and returns both bytes and per-call metrics.
+        Automatically negotiates resolution capability (e.g. 1K for lite models, 4K/8K for NB3).
         """
         active_model = model or self.default_model
         effective_image_size = resolve_model_image_size(active_model, image_size)
@@ -133,15 +181,18 @@ class ImageGenerator:
         res_tuple = ASPECT_RATIO_RESOLUTIONS.get(aspect_ratio or "2:3", (2560, 3840))
         res_str = f"{res_tuple[0]}x{res_tuple[1]}"
 
-        suffix = IMAGE_GENERATION_SUFFIX.format(
-            RESOLUTION=res_str,
-            ASPECT_RATIO=norm_aspect,
-            SEED=seed if seed is not None else "unspecified",
-            NEGATIVE_PROMPT=negative_prompt or DEFAULT_NEGATIVE_PROMPT,
-        )
-        full_prompt = f"{prompt.rstrip()} {suffix.strip()}"
+        if append_suffix:
+            suffix = IMAGE_GENERATION_SUFFIX.format(
+                RESOLUTION=res_str,
+                ASPECT_RATIO=norm_aspect,
+                SEED=seed if seed is not None else "unspecified",
+                NEGATIVE_PROMPT=negative_prompt or DEFAULT_NEGATIVE_PROMPT,
+            )
+            full_prompt = f"{prompt.rstrip()} {suffix.strip()}"
+        else:
+            full_prompt = prompt.rstrip()
 
-        input_items: List[Any] = []
+        input_items: List[Dict[str, object]] = []
         if reference_images:
             for idx, ref in enumerate(reference_images, start=1):
                 if len(reference_images) > 1:
@@ -154,20 +205,18 @@ class ImageGenerator:
         input_items.append({"type": "text", "text": full_prompt})
         api_input = input_items if len(input_items) > 1 else full_prompt
 
-        response_format: Dict[str, Any] = {
+        response_format: Dict[str, object] = {
             "type": "image",
             "aspect_ratio": norm_aspect,
         }
         if effective_image_size:
             response_format["image_size"] = effective_image_size
 
-        kwargs: Dict[str, Any] = {
+        kwargs: Dict[str, object] = {
             "model": active_model,
             "input": api_input,
             "response_format": response_format,
         }
-        if temperature is not None:
-            kwargs["generation_config"] = {"temperature": float(temperature)}
 
         logger.info(
             f"ImageGenerator calling Interactions API for '{active_model}' "
@@ -193,17 +242,9 @@ class ImageGenerator:
             )
 
         try:
-            if hasattr(self.client, "interactions") and hasattr(self.client.interactions, "create"):
-                call_target = self.client.interactions.create
-                interaction = self._execute_with_retry(call_target, **kwargs)
-            elif hasattr(self.client, "models") and hasattr(self.client.models, "generate_content"):
-                interaction = self._execute_with_retry(
-                    self.client.models.generate_content,
-                    model=active_model,
-                    contents=api_input,
-                )
-            else:
-                raise RuntimeError("GenAI Client missing both interactions and models API interfaces.")
+            if not hasattr(self.client, "interactions") or not hasattr(self.client.interactions, "create"):
+                raise RuntimeError("GenAI Client is missing required `interactions.create` interface.")
+            interaction = self._execute_with_retry(self.client.interactions.create, **kwargs)
         except Exception as err:
             if self.telemetry and audit_request_id:
                 self.telemetry.record_event(
@@ -219,14 +260,7 @@ class ImageGenerator:
         # Extract image bytes
         image_bytes: Optional[bytes] = None
         if getattr(interaction, "output_image", None) and getattr(interaction.output_image, "data", None):
-            raw_val = interaction.output_image.data
-            if isinstance(raw_val, bytes):
-                image_bytes = raw_val
-            elif isinstance(raw_val, str):
-                try:
-                    image_bytes = base64.b64decode(raw_val)
-                except Exception:
-                    image_bytes = raw_val.encode("utf-8")
+            image_bytes = _decode_image_data(interaction.output_image.data)
         elif hasattr(interaction, "steps"):
             for step in getattr(interaction, "steps", []):
                 step_type = getattr(step, "type", None) or (step.get("type") if isinstance(step, dict) else None)
@@ -235,22 +269,20 @@ class ImageGenerator:
                     for block in content:
                         if isinstance(block, dict):
                             if block.get("type") == "image" and block.get("data"):
-                                d = block["data"]
-                                image_bytes = base64.b64decode(d) if isinstance(d, str) else d
+                                image_bytes = _decode_image_data(block["data"])
                                 break
                             elif "image" in block:
                                 img_val = block["image"]
                                 d = img_val.get("data") if isinstance(img_val, dict) else getattr(img_val, "data", img_val)
-                                image_bytes = base64.b64decode(d) if isinstance(d, str) else d
+                                image_bytes = _decode_image_data(d)
                                 break
                         elif getattr(block, "type", None) == "image" and getattr(block, "data", None):
-                            d = block.data
-                            image_bytes = base64.b64decode(d) if isinstance(d, str) else d
+                            image_bytes = _decode_image_data(block.data)
                             break
                         elif getattr(block, "image", None):
                             img_val = block.image
                             d = getattr(img_val, "data", img_val)
-                            image_bytes = base64.b64decode(d) if isinstance(d, str) else d
+                            image_bytes = _decode_image_data(d)
                             break
                 if image_bytes:
                     break
@@ -259,14 +291,7 @@ class ImageGenerator:
             if hasattr(cand, "content") and hasattr(cand.content, "parts") and cand.content.parts:
                 part = cand.content.parts[0]
                 if hasattr(part, "inline_data") and hasattr(part.inline_data, "data"):
-                    raw_val = part.inline_data.data
-                    if isinstance(raw_val, bytes):
-                        image_bytes = raw_val
-                    elif isinstance(raw_val, str):
-                        try:
-                            image_bytes = base64.b64decode(raw_val)
-                        except Exception:
-                            image_bytes = raw_val.encode("utf-8")
+                    image_bytes = _decode_image_data(part.inline_data.data)
 
         if not image_bytes:
             raise RuntimeError(f"No image data returned from Google GenAI Interactions API for model '{active_model}'.")
@@ -291,7 +316,7 @@ class ImageGenerator:
             images_count=1,
             image_size=effective_image_size or "4K",
         )
-        self.last_call_metrics = {
+        metrics = {
             "cost_usd": cost_info["cost_usd"],
             "total_token_count": usage_dict["total_token_count"],
             "prompt_tokens": usage_dict["prompt_token_count"],
@@ -299,6 +324,7 @@ class ImageGenerator:
             "cost_breakdown": cost_info.get("breakdown", {}),
             "image_size": effective_image_size or "4K",
         }
+        self.last_call_metrics = metrics
 
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         logger.info(
@@ -323,4 +349,31 @@ class ImageGenerator:
                 },
             )
 
-        return image_bytes
+        return ImageGenerationResult(image_bytes=image_bytes, metrics=metrics)
+
+    def generate(
+        self,
+        prompt: str,
+        aspect_ratio: str = "2:3",
+        model: Optional[str] = None,
+        reference_images: Optional[List[Union[bytes, dict]]] = None,
+        seed: Optional[int] = None,
+        negative_prompt: Optional[str] = None,
+        temperature: Optional[float] = None,
+        image_size: str = "4K",
+        audit_request_id: Optional[str] = None,
+        append_suffix: bool = True,
+    ) -> bytes:
+        """Generates or edits an image and returns raw image bytes (storing thread-local metrics)."""
+        return self.generate_with_metrics(
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            model=model,
+            reference_images=reference_images,
+            seed=seed,
+            negative_prompt=negative_prompt,
+            temperature=temperature,
+            image_size=image_size,
+            audit_request_id=audit_request_id,
+            append_suffix=append_suffix,
+        ).image_bytes

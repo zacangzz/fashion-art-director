@@ -1,10 +1,18 @@
-import os
+"""Moodboard ingestion, 9-category visual tag extraction, baseline generation, and prompt re-sync."""
+
 import json
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.config import get_settings
-from app.auth.firebase_auth import get_current_user
+from app.db.database import FirestoreManager
+from app.dependencies import (
+    get_db_manager,
+    get_generation_service,
+    get_storage_service,
+    get_vision_service,
+)
 from app.schemas.domain import (
     AnalyzeAndBaselinesResponse,
     BaselineSummary,
@@ -15,28 +23,21 @@ from app.schemas.domain import (
     GenerateBaselinesResponse,
     MoodboardAnalysisResponse,
     PromptConflict,
-    ResyncMasterPromptRequest,
-    ResyncMasterPromptResponse,
-    ResyncPromptFromLeversRequest,
-    ResyncPromptFromLeversResponse,
     ResyncLeversFromPromptRequest,
     ResyncLeversFromPromptResponse,
+    ResyncMasterPromptRequest,
+    ResyncMasterPromptResponse,
     TagChip,
 )
-from app.utils.error_handler import parse_and_raise_http_error
-from app.dependencies import (
-    get_db_manager,
-    get_vision_service,
-    get_generation_service,
-    get_storage_service,
-)
-from app.db.database import FirestoreManager
-from app.services.vision_service import VisionService
 from app.services.generation_service import GenerationService
 from app.services.storage_service import StorageService
+from app.services.vision_service import VisionService
+from app.utils.error_handler import parse_and_raise_http_error
+from app.utils.logger import get_logger
+from app.utils.upload_utils import ALLOWED_IMAGE_MIMES, ALLOWED_MOODBOARD_MIMES, read_validated_upload
 
+logger = get_logger("api_moodboard")
 router = APIRouter(prefix="/api/moodboard", tags=["moodboard"])
-ALLOWED_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "application/pdf"}
 
 
 def _process_and_save_upload_files(
@@ -51,29 +52,21 @@ def _process_and_save_upload_files(
             detail="Between 1 and 5 files must be uploaded for analysis. Received 0 or more than 5.",
         )
 
-    for file in files:
-        if file.content_type not in ALLOWED_MIME_TYPES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported format '{file.content_type}' for file '{file.filename}'. Allowed formats: PNG, JPEG, WebP, PDF.",
-            )
-
     moodboard_id = f"mb_{uuid.uuid4().hex[:12]}"
     image_bytes_list: List[bytes] = []
     saved_paths: List[str] = []
 
     for i, file in enumerate(files):
-        content = file.file.read()
+        content, verified_mime, ext = read_validated_upload(file, allowed_mimes=ALLOWED_MOODBOARD_MIMES)
         image_bytes_list.append(content)
 
-        ext = file.filename.split(".")[-1] if file.filename and "." in file.filename else "png"
         filename = f"{moodboard_id}_{i+1}.{ext}"
         storage_path = storage_service.upload_bytes(
             user_id=user_id,
             category="moodboards",
             filename=filename,
             data=content,
-            content_type=file.content_type,
+            content_type=verified_mime,
         )
         saved_paths.append(storage_path)
 
@@ -81,7 +74,7 @@ def _process_and_save_upload_files(
     return moodboard_id, image_bytes_list, saved_paths
 
 
-@router.post("/analyze-and-baselines", response_model=AnalyzeAndBaselinesResponse)
+@router.post("/analyze-and-baselines", response_model=AnalyzeAndBaselinesResponse, dependencies=[Depends(check_daily_spend_cap)])
 def analyze_and_baselines(
     files: List[UploadFile] = File(...),
     prompt: Optional[str] = Form(None),
@@ -205,7 +198,7 @@ def analyze_and_baselines(
     )
 
 
-@router.post("/analyze", response_model=MoodboardAnalysisResponse)
+@router.post("/analyze", response_model=MoodboardAnalysisResponse, dependencies=[Depends(check_daily_spend_cap)])
 def analyze_moodboard(
     files: List[UploadFile] = File(...),
     prompt: Optional[str] = Form(None),
@@ -214,7 +207,6 @@ def analyze_moodboard(
     existing_categories: Optional[str] = Form(None),
     existing_schema: Optional[str] = Form(None),
     existing_narrative: Optional[str] = Form(None),
-    aspect_ratio: Optional[str] = Form("1.8:1"),
     vision_model: Optional[str] = Form(None),
     user: dict = Depends(get_current_user),
     db_manager: FirestoreManager = Depends(get_db_manager),
@@ -297,14 +289,22 @@ def analyze_moodboard(
     )
 
 
-@router.post("/generate-baselines", response_model=GenerateBaselinesResponse)
+@router.post("/generate-baselines", response_model=GenerateBaselinesResponse, dependencies=[Depends(check_daily_spend_cap)])
 def generate_baselines(
     request: GenerateBaselinesRequest,
     user: dict = Depends(get_current_user),
+    db_manager: FirestoreManager = Depends(get_db_manager),
     generation_service: GenerationService = Depends(get_generation_service),
 ):
     settings = get_settings()
     user_id = user["uid"]
+    if request.moodboard_id:
+        mb = db_manager.get_moodboard(request.moodboard_id)
+        if mb and mb.get("user_id") and mb.get("user_id") != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Moodboard '{request.moodboard_id}' not found.",
+            )
     eff_imagen_model = request.imagen_model or settings.IMAGEN_MODEL
     eff_aspect_ratio = request.aspect_ratio or "1.8:1"
     state_payload = {
@@ -346,9 +346,10 @@ def generate_baselines(
     )
 
 
-@router.post("/resync-prompt", response_model=ResyncMasterPromptResponse)
+@router.post("/resync-prompt", response_model=ResyncMasterPromptResponse, dependencies=[Depends(check_daily_spend_cap)])
 def resync_prompt(
     request: ResyncMasterPromptRequest,
+    user: dict = Depends(get_current_user),
     vision_service: VisionService = Depends(get_vision_service),
 ):
     settings = get_settings()
@@ -382,9 +383,10 @@ def resync_prompt(
         parse_and_raise_http_error(exc, model_name=eff_vision_model, context="Master Prompt Re-Sync from Levers")
 
 
-@router.post("/resync-levers", response_model=ResyncLeversFromPromptResponse)
+@router.post("/resync-levers", response_model=ResyncLeversFromPromptResponse, dependencies=[Depends(check_daily_spend_cap)])
 def resync_levers(
     request: ResyncLeversFromPromptRequest,
+    user: dict = Depends(get_current_user),
     vision_service: VisionService = Depends(get_vision_service),
 ):
     settings = get_settings()
@@ -416,9 +418,10 @@ def resync_levers(
         parse_and_raise_http_error(exc, model_name=eff_vision_model, context="Visual Levers Re-Sync from Prompt")
 
 
-@router.post("/check-conflicts", response_model=CheckConflictsResponse)
+@router.post("/check-conflicts", response_model=CheckConflictsResponse, dependencies=[Depends(check_daily_spend_cap)])
 def check_conflicts(
     request: CheckConflictsRequest,
+    user: dict = Depends(get_current_user),
     vision_service: VisionService = Depends(get_vision_service),
 ):
     settings = get_settings()
@@ -444,23 +447,12 @@ def upload_direct_photo(
     user: dict = Depends(get_current_user),
     generation_service: GenerationService = Depends(get_generation_service),
 ):
-    if file.content_type not in {"image/png", "image/jpeg", "image/webp"}:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{file.content_type}' for photo upload. Allowed formats: PNG, JPEG, WebP.",
-        )
-
     try:
-        content = file.file.read()
-        if not content:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Uploaded file is empty.",
-            )
+        content, _, ext = read_validated_upload(file, allowed_mimes=ALLOWED_IMAGE_MIMES)
 
         result = generation_service.register_uploaded_photo(
             image_bytes=content,
-            filename=file.filename,
+            filename=f"uploaded_photo.{ext}",
             custom_aspect_ratio=aspect_ratio,
             user_id=user["uid"],
         )

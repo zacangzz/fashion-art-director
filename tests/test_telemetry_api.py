@@ -56,7 +56,7 @@ def test_telemetry_runs_endpoint(client_with_db):
     run = data["runs"][0]
     assert run["request_id"] == "req_test_100"
     assert run["status"] == "success"
-    assert "/api/images/test_gen.png" in run["output_images"]
+    assert any(u.startswith("/api/images/test_gen.png?") for u in run["output_images"])
     assert run["prompt"] == "Editorial fashion photography"
 
 

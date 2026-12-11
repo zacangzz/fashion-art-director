@@ -54,6 +54,13 @@ export function useWardrobeComposer({
     });
   }, []);
 
+  const handleRemoveWardrobeAssignmentsByItemId = useCallback((itemId) => {
+    setWardrobeAssignments((prev) => {
+      const filtered = prev.filter((a) => a.wardrobe_item_id !== itemId);
+      return filtered.map((a, idx) => ({ ...a, pin_number: idx + 1 }));
+    });
+  }, []);
+
   const handleClearWardrobeAssignments = useCallback(() => {
     setWardrobeAssignments([]);
   }, []);
@@ -160,6 +167,7 @@ export function useWardrobeComposer({
     handleAddWardrobeAssignment,
     handleUpdateWardrobePosition,
     handleRemoveWardrobeAssignment,
+    handleRemoveWardrobeAssignmentsByItemId,
     handleClearWardrobeAssignments,
     handleComposeWardrobe,
   };

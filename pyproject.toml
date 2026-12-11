@@ -2,11 +2,11 @@
 name = "image-gen-pipeline"
 version = "0.1.0"
 description = "Image Gen Pipeline Studio Backend"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110.0",
     "uvicorn>=0.28.0",
-    "google-genai>=0.1.1",
+    "google-genai>=3.8.0",
     "pydantic>=2.6.0",
     "pydantic-settings>=2.2.0",
     "pillow>=10.2.0",

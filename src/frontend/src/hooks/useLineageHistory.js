@@ -148,6 +148,7 @@ export function useLineageHistory({
     [
       history,
       aspectRatio,
+      onAspectRatioChange,
       setActiveSeed,
       setActiveBaseline,
       setPreviousGenerationResult,

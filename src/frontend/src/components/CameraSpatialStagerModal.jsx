@@ -314,7 +314,7 @@ export default function CameraSpatialStagerModal({
               <Maximize2 size={12} className="text-cyan-400" />
               Lens Focal Length & Zoom Framing:
             </span>
-            <span className="stager-lens-badge">{focalLength}mm • {zoomLevel.replace('_', ' ').toUpperCase()}</span>
+            <span className="stager-lens-badge">{focalLength}mm • {zoomLevel.replaceAll('_', ' ').toUpperCase()}</span>
           </div>
           <input
             type="range"
@@ -412,7 +412,7 @@ export default function CameraSpatialStagerModal({
         <div className="stager-summary-pill" role="status" aria-live="polite">
           <div className="stager-summary-dot" />
           <span>
-            <strong>Active 3D Staging:</strong> {focalLength}mm {zoomLevel} • {getCameraVantageText()} • Subject at {getSubjectPositionText()} • {depthOfField.replace('_', ' ')} • {lightingMode.replace('_', ' ')}
+            <strong>Active 3D Staging:</strong> {focalLength}mm {zoomLevel} • {getCameraVantageText()} • Subject at {getSubjectPositionText()} • {depthOfField.replaceAll('_', ' ')} • {lightingMode.replaceAll('_', ' ')}
           </span>
         </div>
       </div>

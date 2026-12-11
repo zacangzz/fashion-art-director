@@ -1,7 +1,11 @@
-from typing import Dict, Any, List
+"""Generation and seed-locked fine-tuning endpoints."""
+
+import random
+from typing import Any, Dict, List
 from fastapi import APIRouter, Depends
+from app.auth.firebase_auth import check_daily_spend_cap, get_current_user
 from app.config import get_settings
-from app.auth.firebase_auth import get_current_user
+from app.dependencies import get_generation_service
 from app.schemas.domain import (
     FineTuneGenerationRequest,
     FineTuneGenerationResponse,
@@ -10,12 +14,11 @@ from app.schemas.domain import (
 )
 from app.services.generation_service import GenerationService, compile_prompt
 from app.utils.error_handler import parse_and_raise_http_error
-from app.dependencies import get_generation_service
 
 router = APIRouter(prefix="/api", tags=["generation"])
 
 
-@router.post("/generate/fine-tune", response_model=FineTuneGenerationResponse)
+@router.post("/generate/fine-tune", response_model=FineTuneGenerationResponse, dependencies=[Depends(check_daily_spend_cap)])
 def fine_tune_generation(
     request: FineTuneGenerationRequest,
     user: dict = Depends(get_current_user),
@@ -26,6 +29,7 @@ def fine_tune_generation(
     """
     settings = get_settings()
     eff_imagen_model = request.imagen_model or settings.IMAGEN_MODEL
+    eff_seed = request.seed if request.seed_mode == "locked" else random.randint(100000, 999999)
     try:
         result = generation_service.fine_tune_generation(
             parent_id=request.parent_id or "",
@@ -36,7 +40,7 @@ def fine_tune_generation(
             baseline_categories=request.baseline_categories,
             locked_categories=request.locked_categories,
             prompt_override=request.prompt_override,
-            seed=request.seed,
+            seed=eff_seed,
             use_image_reference=request.use_image_reference,
             aspect_ratio=request.aspect_ratio or "2:3",
             negative_prompt=request.negative_prompt,
@@ -65,7 +69,7 @@ def _serialize_legacy_input(request: GenerationRequest) -> str:
     return "A high-fashion cinematic scene with exquisite detail."
 
 
-@router.post("/generate", response_model=GenerationResponse)
+@router.post("/generate", response_model=GenerationResponse, dependencies=[Depends(check_daily_spend_cap)])
 def generate_image(
     request: GenerationRequest,
     user: dict = Depends(get_current_user),
@@ -75,6 +79,8 @@ def generate_image(
     Backwards-compatible legacy single generation route.
     """
     settings = get_settings()
+    eff_imagen_model = request.imagen_model or settings.IMAGEN_MODEL
+    eff_seed = request.seed if request.seed_mode == "locked" else random.randint(100000, 999999)
     compiled = _serialize_legacy_input(request)
     chips_snapshot = (
         request.schema_data
@@ -90,13 +96,14 @@ def generate_image(
         result = generation_service.generate_image(
             prompt=compiled,
             negative_prompt=request.negative_prompt,
-            seed=request.seed,
+            seed=eff_seed,
             aspect_ratio=request.aspect_ratio,
             parent_id=request.parent_generation_id,
             moodboard_id=request.moodboard_id,
             chips_snapshot=chips_snapshot,
+            imagen_model=eff_imagen_model,
             user_id=user["uid"],
         )
         return GenerationResponse(**result)
     except Exception as exc:
-        parse_and_raise_http_error(exc, model_name=settings.IMAGEN_MODEL, context="Image Generation")
+        parse_and_raise_http_error(exc, model_name=eff_imagen_model, context="Image Generation")
